@@ -1,4 +1,4 @@
-# mini_pupper_4_rl
+# Mini Pupper v4 Reinforcement Learning
 
 A library of reinforcement-learning policies for the Mini Pupper v4. Each policy has one folder with everything about it:
 its page, its training code, the recipes that trained it, the exported policies and checkpoints for each robot, and its
