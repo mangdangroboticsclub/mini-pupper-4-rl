@@ -9,11 +9,11 @@
   <img src="media/sku1_shove.gif" width="360" alt="The SKU1 shoved over, getting up and walking on">
 </p>
 
-A get-up policy for the Mini Pupper v4 (top row the SKU2, bottom row the SKU1, in simulation): puts the robot back on
-its feet from any fall pose, with or without the lidar on the hood. On the robot it is the add-on to the
-[walker](../walker/README.md): on a detected fall it takes over from the walker, and it hands back once the robot
-stands (on the SKU2 the runner on the Raspberry Pi switches between them, on the SKU1 the Mini Pupper v4 firmware on
-the ESP32).
+A get-up policy for the Mini Pupper v4 (top row the SKU2, bottom row the SKU1, in simulation; the Mini Pupper 4Q's
+animations follow its training): puts the robot back on its feet from any fall pose, with or without the lidar on the
+hood. On the robot it is the add-on to the [walker](../walker/README.md): on a detected fall it takes over from the
+walker, and it hands back once the robot stands (on the SKU2 the runner on the Raspberry Pi switches between them, on
+the SKU1 the Mini Pupper v4 firmware on the ESP32, on the Mini Pupper 4Q its firmware on the UNO Q).
 
 ## Policies
 
@@ -21,8 +21,9 @@ the ESP32).
 |---|---|---|---|---|---|
 | SKU2 | [`policies/sku2`](policies/sku2) | 45: one frame (gravity, gyro, joint positions and velocities, last action, the phase clock) | 12 joint targets about the stand (±90° abduction, ±180° hip and knee), through a target filter | 512-256-128, ELU, with an input normaliser | getting up from the back, either side, nose down, crouched, mid-fall and random poses, on flat and rough ground and the printed stairs, with a random load on the hood |
 | SKU1 | [`policies/sku1`](policies/sku1) | the same | the same | the same | the same starts on the SKU1's plant, its display as a collision box, with and without the SKU1's lidar |
+| Mini Pupper 4Q | [`policies/sku4q`](policies/sku4q) | the same | the same | the same | the SKU1's recipe on the 4Q's plant, its head as a collision box, bare ([below](#the-recipes)): gets up from every start in simulation; not yet run on the robot |
 
-Both run at 50 Hz. The phase clock φ runs from 0 to 1 over the first 4 s of a get-up and stays at 1; the policy sees
+All run at 50 Hz. The phase clock φ runs from 0 to 1 over the first 4 s of a get-up and stays at 1; the policy sees
 φ, sin 2πφ and cos 2πφ in place of the walker's command. Each policy folder holds
 `policy.npz`, `config.json` and copies of the calibration and joint limits it was exported for; the runner reads the
 calibration from there ([POLICY_CONTRACT.md](../../../docs/POLICY_CONTRACT.md)).
@@ -37,10 +38,13 @@ flowchart LR
   start --> ft1["sku1/finetune.sh<br/>SKU1 plant, display box, lidar<br/>seed 71, 1000 it."]
   ft1 --> ckpt1[/"checkpoints/sku1/getup/<br/>model_7543.pt"/]
   ckpt1 -->|export| pol1(["policies/sku1"])
+  start4q["sku4q/start.sh<br/>from scratch, 4Q plant, head box<br/>seed 31, 6000 it."] --> ft4q["sku4q/finetune.sh<br/>4Q plant, head box, no load<br/>seed 71, 1000 it."]
+  ft4q -->|export| pol4q(["policies/sku4q"])
 ```
 
-Both fine-tunes resume the same starting checkpoint (actor, critic, optimiser and iteration) and keep its network and
-settings; the smoothness loss and the target filter are trained under from the start.
+The SKU2's and the SKU1's fine-tunes resume the same starting checkpoint (actor, critic, optimiser and iteration) and
+keep its network and settings; the smoothness loss and the target filter are trained under from the start. The Mini
+Pupper 4Q's starting checkpoint is its own, trained from scratch (`sku4q/start.sh`), with the same network.
 
 ## On the robot
 
@@ -63,6 +67,8 @@ stateDiagram-v2
   run, launching, stopping, safety and what was measured.
 - **SKU1:** both policies run on the ESP32 with the Mini Pupper v4 firmware, which detects the fall and switches between
   them: the [SKU1 robot guide](docs/ROBOT_SKU1.md).
+- **Mini Pupper 4Q:** both policies run on the UNO Q with the Mini Pupper 4Q firmware (the networks on its Linux side,
+  the runner on its MCU), which detects the fall and switches between them: the [4Q robot guide](docs/ROBOT_SKU4Q.md).
 
 ## Quick start
 
@@ -91,6 +97,9 @@ tools/deploy.sh ubuntu@PI walk
 |---|---|---|---|---|---|
 | SKU2 | `recipes/sku2/finetune.sh` | `checkpoints/sku2/getup_start/model_6544.pt` | 72 | 1000 | `runs/getup_finetune/` |
 | SKU1 | `recipes/sku1/finetune.sh` | `checkpoints/sku2/getup_start/model_6544.pt` | 71 | 1000 | `runs/getup_sku1/` |
+| 4Q | `recipes/sku4q/start.sh` | none: from scratch | 31 | 6000 | `runs/getup_sku4q_start/` |
+| 4Q | `recipes/sku4q/finetune.sh` | the newest `start.sh` run's last checkpoint | 71 | 1000 | `runs/getup_sku4q/` |
+| 4Q, second route | `recipes/sku4q/from_sku2.sh` | `checkpoints/sku2/getup_start/model_6544.pt` | 71 | 1000 | `runs/getup_sku4q_from_sku2/` |
 
 `checkpoints/sku2/getup/model_7543.pt` and `checkpoints/sku1/getup/model_7543.pt` are their last checkpoints:
 `policies/sku2` and `policies/sku1` were exported from them. Each script takes `[SEED] [PARENT] [ITERS]`, and `ENVS`,
@@ -121,6 +130,36 @@ a 3S supply (10.5-12.6 V), from mini_pupper_4_sim. Settings:
 - instead of the random load, the SKU1's lidar (35 mm high, 47.2 g with its mount, its axis drawn 20 mm behind to 10 mm
   in front of the base origin and 10 mm either side) on half the robots;
 - the whole robot's centre of mass drawn 61-70 mm above the floor.
+
+**Mini Pupper 4Q.** Trained from scratch on the 4Q's plant: the 4Q (`--robot sku4q`): its model (the SKU1's legs and
+MD-300 servos on the UNO Q's body, no media carrier or camera), its calibration, the SKU1's joint limits traced on the same
+legs at the 4Q's calibration, its weighed masses (`sku4q_masses_424g.json`, 424 g); its head as a collision box on the body
+(`--display-collision`); the whole robot's centre of mass drawn 61-70 mm above the floor; the MD-300 servo model on a 3S
+supply; nothing on top.
+
+- `start.sh` makes the 4Q's starting checkpoint (what `getup_start/` is for the others): a new actor and critic (ELU
+  512-256-128 with an input normaliser, action std 0.1 at the start, an entropy bonus of 0.005, learning rate 1e-3
+  adaptive) on flat ground, the task's reverse curriculum of start poses (crouched and partly rolled first, on the back
+  and random by iteration 1000), the band, phase clock, target filter and costs above, 2048 robots, 6000 iterations;
+- `finetune.sh` is the SKU1's fine-tune from that checkpoint, without the lidar: the starts and mid-falls, rough ground
+  and the printed stairs, the smoothness loss, the low learning rate.
+
+```sh
+sh mp4_rl/skills/getup/recipes/sku4q/start.sh
+sh mp4_rl/skills/getup/recipes/sku4q/finetune.sh        # from the newest start.sh run's last checkpoint
+.venv/bin/python -m mp4_rl.common.export runs/getup_sku4q/<run>/model_<k>.pt mp4_rl/skills/getup/policies/sku4q
+.venv/bin/python tools/train_sku4q.py --check mp4_rl/skills/getup/policies/sku4q      # the 4Q's policy check
+sh mp4_rl/skills/getup/eval/sku4q.sh runs/eval_getup_sku4q gflat_s21 seq_s21
+.venv/bin/python mp4_rl/skills/getup/eval/score.py runs/eval_getup_sku4q
+```
+
+`tools/train_sku4q.py --only getup` runs both recipes with one command and exports and checks the result.
+`from_sku2.sh` is `finetune.sh` from the SKU2's and the SKU1's starting checkpoint instead of the 4Q's own (not from
+scratch: the way the SKU1's get-up was made; `tools/train_sku4q_from_sku2.py` runs it and the walker's). On Windows
+each recipe runs with `.venv\Scripts\python.exe tools\run_recipe.py <recipe>.sh`
+([INSTALL.md](../../../docs/INSTALL.md#windows)). Evaluate the start before the fine-tune: export its last checkpoint (`--limits`, as above) and run `eval/sku4q.sh` with
+`GETUP=` that folder and `gflat_s21`; a start that gets up from most poses on flat ground is ready. The sequence
+(`seq_s21`) needs the 4Q's walker (`policies/sku4q` of the walker, or `WALKER=` another; `WALKER=` empty skips it).
 
 ### The trainer
 
@@ -211,6 +250,9 @@ run again):
 QUICK=1 sh mp4_rl/skills/getup/eval/sku2.sh runs/eval_getup_quick gflat_s21
 ```
 
+**On the Mini Pupper 4Q:** `eval/sku4q.sh` runs them on the 4Q's plant (no lidar jobs), by default for `policies/sku4q`
+and the walker's `policies/sku4q` in the sequence; `GETUP` and `WALKER` select others exported for the 4Q.
+
 **On the SKU1:** `eval/sku1.sh` runs the same evaluations on the SKU1's plant, by default for `policies/sku1` (and the
 walker's `policies/sku1` in the sequence); `GETUP` and `WALKER` select others exported for the SKU1 (`WALKER=` skips the
 sequence). The starting checkpoint exported for the SKU1 (the network as it is, the decoder's clamps from the SKU1's
@@ -252,16 +294,19 @@ CUDA_VISIBLE_DEVICES="" .venv/bin/python -m pytest tests/cpu/test_policies.py -k
 ```
 README.md          this page
 media/             the animations above
-docs/              ROBOT_SKU2.md (the runner on the Raspberry Pi), ROBOT_SKU1.md (the firmware on the ESP32)
+docs/              ROBOT_SKU2.md (the runner on the Raspberry Pi), ROBOT_SKU1.md (the firmware on the ESP32),
+                   ROBOT_SKU4Q.md (the firmware on the UNO Q)
 task.py            the task: starts, the phase clock, rewards, costs, terrain, the load on the hood
 train.py           the trainer (python -m mp4_rl.skills.getup.train)
-eval/              getup_eval.py, sequence.py (with the walker), motion_meter.py, reach.py; sku2.sh and sku1.sh run
-                   them, score.py prints the tables
+eval/              getup_eval.py, sequence.py (with the walker), motion_meter.py, reach.py; sku2.sh, sku1.sh and
+                   sku4q.sh run them, score.py prints the tables
 data/              sku2_proven_reach.json: how far each hip has moved towards the body's middle on the robot
 recipes/sku2/, recipes/sku1/          finetune.sh
-policies/sku2/, policies/sku1/        the exported policies
+recipes/sku4q/     start.sh (from scratch), finetune.sh
+policies/sku2/, policies/sku1/, policies/sku4q/        the exported policies
 checkpoints/sku2/  getup_start/ (where both recipes start) and getup/ (the SKU2 recipe's last checkpoint)
 checkpoints/sku1/  getup/ (the SKU1 recipe's last checkpoint)
+checkpoints/sku4q/ the 4Q's, once trained (README.md)
 ```
 
 The runner that runs it on the SKU2 with the walker, and the serial link, are shared and live in `mp4_rl/deploy/`; the

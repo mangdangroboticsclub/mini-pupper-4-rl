@@ -300,13 +300,13 @@ def test_later_walker_steps_continue_from_the_step_before(tmp_path, n, seed, ite
     assert o["--anchor"] == "mp4_rl/skills/walker/checkpoints/sku2/walker_start/model_6297.pt" and o["--cmd-ramp"] == "0"
 
 
-def test_the_install_check_covers_both_robots_policies(tmp_path, monkeypatch):
+def test_the_install_check_covers_every_robots_policies(tmp_path, monkeypatch):
     import importlib.util
     spec = importlib.util.spec_from_file_location("verify", REPO / "scripts/install/verify.py")
     verify = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verify)
-    assert sorted(verify.policy_hashes()) == [("getup sku1", None), ("getup sku2", None), ("walker sku1", None),
-                                              ("walker sku2", None)]
+    assert sorted(verify.policy_hashes()) == [("getup sku1", None), ("getup sku2", None), ("getup sku4q", None),
+                                              ("walker sku1", None), ("walker sku2", None), ("walker sku4q", None)]
     import shutil
 
     from mp4_rl import skills

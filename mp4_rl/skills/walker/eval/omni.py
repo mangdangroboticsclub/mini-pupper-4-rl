@@ -36,7 +36,8 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux"):                # headless rendering; MuJoCo has EGL on Linux only
+    os.environ.setdefault("MUJOCO_GL", "egl")
 import numpy as np
 import torch
 from mp4_sim.envs.attachment import Attachment

@@ -4,7 +4,7 @@ Import-free, so the robot side can read it."""
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROBOTS = ("sku2", "sku1")
+ROBOTS = ("sku2", "sku1", "sku4q")
 
 # name: what the policy does
 REGISTRY = {

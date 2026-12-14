@@ -20,7 +20,7 @@
 | `cpu` | Any machine, including macOS and laptops without CUDA | mp4-sim, MuJoCo, numpy, scipy, pyserial, CPU torch, pytest |
 
 Both modes install [mini_pupper_4_sim](https://github.com/mangdangroboticsclub/mini_pupper_4_sim) (`mp4-sim`) at its
-release v0.2.0: the robot models, their measured data (calibration, joint limits, masses), the servo models and the
+release v0.3.0: the robot models, their measured data (calibration, joint limits, masses), the servo models and the
 simulation scenes this package trains and evaluates on. The Raspberry Pi installs nothing: `tools/deploy.sh` copies the
 runner and the servo link, the policy interface, the SKU2 policy folders, three files of `mp4_sim` (`__init__.py`,
 `calibration.py`, `imu_mount.json`), the first-step timing tool with the simulated board it uses, and any
@@ -42,8 +42,13 @@ On Linux without an NVIDIA GPU, `--mode gpu --skip-verify` still installs the
 bash scripts/install/install.sh [--mode auto|gpu|cpu] [--dry-run] [--skip-verify]
 ```
 
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File scripts\install\install.ps1 [-Mode auto|gpu|cpu] [-SimSource FOLDER] [-DryRun] [-SkipVerify]
+```
+
 `MP4_SIM_SOURCE` installs `mp4-sim` from elsewhere: a folder (a `mini_pupper_4_sim` checkout) or a pip URL such as
-`git+file:///path/to/mini_pupper_4_sim@v0.2.0`.
+`git+file:///path/to/mini_pupper_4_sim@v0.3.0`.
 
 It:
 
@@ -62,11 +67,31 @@ It:
 5. Checks (`scripts/install/verify.py`): `mujoco-core` is not installed (see
    "Pins and why"), every key package imports, torch sees
    CUDA (`gpu` mode), MuJoCo Warp is patched (`gpu` mode), `mp4_sim` is version
-   0.2.0 (and, with `MP4_SIM_COMMIT` set, was installed from that commit), the
+   0.3.0 (and, with `MP4_SIM_COMMIT` set, was installed from that commit), the
    robot's files match their recorded hashes, and each shipped policy's recorded
    calibration, joint limits and robot model hashes match `mp4_sim`'s files.
 
 Use `--venv` for a different location. Re-running is safe; the venv is reused.
+
+## Windows
+
+`install.ps1` does the same steps on Windows (the venv's Python is `.venv\Scripts\python.exe`; `-SimSource`, or
+`MP4_SIM_SOURCE`, names a `mini_pupper_4_sim` folder or a pip URL). The recipes are POSIX shell scripts;
+`tools/run_recipe.py` runs one without a shell, from the same `.sh` file, with the recipe's own arguments and
+environment variables:
+
+```powershell
+.venv\Scripts\python.exe tools\run_recipe.py mp4_rl\skills\walker\recipes\sku4q\start_flat.sh
+$env:ENVS = "2048"; .venv\Scripts\python.exe tools\run_recipe.py mp4_rl\skills\walker\recipes\sku2\step1.sh
+.venv\Scripts\python.exe tools\run_recipe.py --print mp4_rl\skills\getup\recipes\sku4q\finetune.sh   # show the command only
+```
+
+It reads the recipes that are a list of defaults and one trainer command (the SKU2's steps and all of the 4Q's; the
+others it refuses by name); `tools/train_sku4q.py` runs the 4Q's whole chain with it. The trainers, the exporter and the
+evaluators are plain `python -m ...` commands and run as they are; the evaluation scripts (`eval/<robot>.sh`),
+`tools/deploy.sh` and the classic gait baseline (gcc) need a POSIX shell (WSL or Git Bash). The Linux installs are the
+ones the shipped policies were trained and tested on; the Windows installer and `tools/run_recipe.py` follow
+mini_pupper_4_sim's Windows support and are checked by `tests/cpu/test_run_recipe.py`, which runs on any system.
 
 The package also installs as a regular (non-editable) package, for example into an environment of your own that already
 has `mp4-sim`: `uv pip install .`, or a wheel built with `uv build`. The wheel holds the policy folders with their
@@ -126,7 +151,7 @@ it. To use joint limits traced on your own unit, install `mp4-sim` from a source
 the limits into that checkout:
 
 ```bash
-git clone --branch v0.2.0 https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git ../mini_pupper_4_sim
+git clone --branch v0.3.0 https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git ../mini_pupper_4_sim
 uv pip install --python .venv/bin/python --no-deps -e ../mini_pupper_4_sim
 .venv/bin/python tools/install_limits.py --limits my_sku2_joint_limits.json --hip-envelope my_sku2_hip_envelope.json
 ```

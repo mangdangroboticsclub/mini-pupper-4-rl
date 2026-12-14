@@ -51,7 +51,8 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux"):                # headless rendering; MuJoCo has EGL on Linux only
+    os.environ.setdefault("MUJOCO_GL", "egl")
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from mp4_sim.envs.attachment import Attachment  # noqa: E402

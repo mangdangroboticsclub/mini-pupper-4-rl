@@ -11,7 +11,7 @@ import json
 import os
 import sys
 
-MP4_SIM_VERSION = "0.2.0"
+MP4_SIM_VERSION = "0.3.0"
 CPU_MODULES = ["numpy", "scipy", "serial", "mujoco", "torch", "mp4_sim", "mp4_rl"]
 GPU_MODULES = CPU_MODULES + ["warp", "mujoco_warp", "mjlab", "rsl_rl"]
 
@@ -114,7 +114,7 @@ def main() -> int:
         if want and src.get("commit") != want:
             failed.append("mp4_sim commit")
             print(f"  FAIL mp4_sim commit       {src.get('commit')} (expected {want})")
-        for name in ("sku2", "sku1"):
+        for name in robots.ROBOTS:
             try:
                 n = len(robots.check_files(name))
                 print(f"  ok   robot {name}           {n} files match their recorded sha256")

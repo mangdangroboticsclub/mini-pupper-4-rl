@@ -1,0 +1,154 @@
+{
+ "about": "The Mini Pupper 4Q (sku4q) servo <-> policy contract: signs, stand and calibration.",
+ "servo_order": [
+  "FR abduction",
+  "FR hip",
+  "FR knee",
+  "FL abduction",
+  "FL hip",
+  "FL knee",
+  "RR abduction",
+  "RR hip",
+  "RR knee",
+  "RL abduction",
+  "RL hip",
+  "RL knee"
+ ],
+ "joint_order": [
+  "FR_hip",
+  "FR_thigh",
+  "FR_calf",
+  "FL_hip",
+  "FL_thigh",
+  "FL_calf",
+  "RR_hip",
+  "RR_thigh",
+  "RR_calf",
+  "RL_hip",
+  "RL_thigh",
+  "RL_calf"
+ ],
+ "policy_targets": [
+  "FR_hip",
+  "FR_thigh",
+  "FL_hip",
+  "FL_thigh",
+  "RR_hip",
+  "RR_thigh",
+  "RL_hip",
+  "RL_thigh",
+  "FR_knee_drive",
+  "FL_knee_drive",
+  "RR_knee_drive",
+  "RL_knee_drive"
+ ],
+ "signs": [
+  -1.0,
+  1.0,
+  -1.0,
+  -1.0,
+  1.0,
+  1.0,
+  -1.0,
+  1.0,
+  -1.0,
+  -1.0,
+  1.0,
+  1.0
+ ],
+ "stand_policy_rad": [
+  -0.0,
+  0.18360514665129954,
+  0.056627207580955824,
+  -0.0,
+  -0.18360514665129954,
+  0.056627207580955824,
+  -0.0,
+  0.18360514665129954,
+  0.056627207580955824,
+  -0.0,
+  -0.18360514665129954,
+  0.056627207580955824
+ ],
+ "stand_joint_rad": [
+  -0.0,
+  0.18360514665129954,
+  0.24023235423225536,
+  -0.0,
+  -0.18360514665129954,
+  -0.24023235423225536,
+  -0.0,
+  0.18360514665129954,
+  0.24023235423225536,
+  -0.0,
+  -0.18360514665129954,
+  -0.24023235423225536
+ ],
+ "tendon_coefs": {
+  "FR": {
+   "FR_thigh": -1.0,
+   "FR_calf": 1.0
+  },
+  "FL": {
+   "FL_thigh": 1.0,
+   "FL_calf": -1.0
+  },
+  "RR": {
+   "RR_thigh": -1.0,
+   "RR_calf": 1.0
+  },
+  "RL": {
+   "RL_thigh": 1.0,
+   "RL_calf": -1.0
+  }
+ },
+ "offsets_deg": [
+  -5.0,
+  13.0,
+  20.0,
+  9.0,
+  10.0,
+  6.0,
+  -4.0,
+  -6.0,
+  2.0,
+  -4.0,
+  15.0,
+  -11.0
+ ],
+ "stand_dd": [
+  1601,
+  1425,
+  1353,
+  1465,
+  1453,
+  1495,
+  1592,
+  1610,
+  1534,
+  1592,
+  1404,
+  1662
+ ],
+ "stand_ticks": [
+  495,
+  553,
+  577,
+  540,
+  544,
+  530,
+  498,
+  492,
+  517,
+  498,
+  560,
+  475
+ ],
+ "geometry": {
+  "th1n_deg": -55.5198,
+  "th2n_deg": 41.7555,
+  "target_hip_height_mm": 70.0,
+  "source": "the firmware IK's neutral pose (each foot under its hip axis, 70 mm below, the same stand as the SKU2's), solved in the model's link geometry"
+ },
+ "calibration": "the 4Q unit its policies are trained for: offsets read in the web app (Settings > Calibration: FL +9 +10 +6, FR -5 +13 +20, RL -4 +15 -11, RR -4 -6 +2; abduction, hip, knee), 2026-12-12. The signs, stand, knee tendons and geometry are the SKU1's (the same legs)"
+}

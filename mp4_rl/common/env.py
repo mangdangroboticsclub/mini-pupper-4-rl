@@ -124,7 +124,7 @@ class TerrainOptions(TaskOptions):
     legs: str = "sku_2"                     # the leg set (mp4_sim.robot.model.Legs; 59.75 mm shin)
     foot: str = "sphere"                    # the feet: "sphere" (foot_radius_m) or "mesh" (the model's)
     foot_radius_m: float = FOOT_RADIUS_M    # the foot sphere's radius
-    robot: str = robots.DEFAULT             # "sku2" or "sku1" (mp4_sim.robots)
+    robot: str = robots.DEFAULT             # "sku2", "sku1" or "sku4q" (mp4_sim.robots)
     com_height_mm: tuple | None = None      # (LO, HI): the whole robot's CoM height above the floor at the stand, drawn
                                             # per robot (mp4_sim.envs.com_height); None: off
     leg_leg_contacts: bool = False          # the get-up's self-collision on this plant (mp4_sim.envs.contact: leg <->

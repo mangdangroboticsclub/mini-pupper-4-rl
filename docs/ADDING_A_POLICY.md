@@ -15,15 +15,15 @@ shipped files, and, if it is to run on the SKU2 through the runner, a policy kin
 | `media/` | the animations the page shows (kept out of the wheel) | walking, stairs, rough ground per robot | get-ups and shoves per robot |
 | `task.py` | the task on `mp4_rl.common.env` (the base environment on `mp4_sim`'s scene): commands or starts, rewards, terminations, curricula | `task.py`, with its training terrain in `terrain.py` | `task.py` |
 | `train.py` | the trainer, `python -m mp4_rl.skills.<name>.train`, on PPO from `mp4_rl.common.algorithms` (or `common.anchor_ppo` to hold it near another policy) | anchored PPO | PPO with the smoothness loss |
-| `eval/` | the evaluators (`python -m mp4_rl.skills.<name>.eval.<module>`), one script per robot (`sku2.sh`, `sku1.sh`) that writes one JSON per evaluation, and `score.py` that prints the tables | `omni.py`, `push.py`, `terrain.py` | `getup_eval.py`, `sequence.py` |
-| `recipes/<robot>/` | shell scripts with every training setting, run from the repository root | `sku2/step1.sh` ... `step4.sh`, `sku1/finetune.sh` | `sku2/finetune.sh`, `sku1/finetune.sh` |
-| `checkpoints/<robot>/` | where the recipes start and their last checkpoints, each with a minimal `config.json` (the options `--resume` and the exporter read) | `sku2/walker_start/`, `sku2/walker/`, `sku1/walker/` | `sku2/getup_start/`, `sku2/getup/`, `sku1/getup/` |
-| `policies/<robot>/` | the exported policy: `python -m mp4_rl.common.export CHECKPOINT mp4_rl/skills/<name>/policies/<robot>` writes `policy.npz`, `config.json` and copies of the calibration and joint limits | `sku2/`, `sku1/` | `sku2/`, `sku1/` |
-| `docs/` | anything else the policy needs, such as running it on the robot | | `ROBOT_SKU2.md`, `ROBOT_SKU1.md` |
+| `eval/` | the evaluators (`python -m mp4_rl.skills.<name>.eval.<module>`), one script per robot (`sku2.sh`, `sku1.sh`, `sku4q.sh`) that writes one JSON per evaluation, and `score.py` that prints the tables | `omni.py`, `push.py`, `terrain.py` | `getup_eval.py`, `sequence.py` |
+| `recipes/<robot>/` | shell scripts with every training setting, run from the repository root | `sku2/step1.sh` ... `step4.sh`, `sku1/finetune.sh`, `sku4q/start_flat.sh` ... `step5.sh` | `sku2/finetune.sh`, `sku1/finetune.sh`, `sku4q/start.sh`, `sku4q/finetune.sh` |
+| `checkpoints/<robot>/` | where the recipes start and their last checkpoints, each with a minimal `config.json` (the options `--resume` and the exporter read) | `sku2/walker_start/`, `sku2/walker/`, `sku1/walker/`, `sku4q/` (once trained) | `sku2/getup_start/`, `sku2/getup/`, `sku1/getup/`, `sku4q/` (once trained) |
+| `policies/<robot>/` | the exported policy: `python -m mp4_rl.common.export CHECKPOINT mp4_rl/skills/<name>/policies/<robot>` writes `policy.npz`, `config.json` and copies of the calibration and joint limits | `sku2/`, `sku1/`, `sku4q/` | `sku2/`, `sku1/`, `sku4q/` |
+| `docs/` | anything else the policy needs, such as running it on the robot | | `ROBOT_SKU2.md`, `ROBOT_SKU1.md`, `ROBOT_SKU4Q.md` |
 
 Shared code goes in `mp4_rl/common/` (or `mp4_rl/deploy/` for the robot side), not in a policy's folder.
 `tests/cpu/test_bank.py` expects `README.md`, `__init__.py`, `train.py`, `eval/`, and `policies/`, `recipes/`, `checkpoints/`
-and an `eval/<robot>.sh` for each robot in `ROBOTS` (`sku2`, `sku1`).
+and an `eval/<robot>.sh` for each robot in `ROBOTS` (`sku2`, `sku1`, `sku4q`).
 
 ## 2. The registration line
 

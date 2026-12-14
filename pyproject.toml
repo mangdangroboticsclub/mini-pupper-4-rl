@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mp4-rl"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reinforcement-learning skills for the Mini Pupper v4: walker and get-up training, evaluation and deployment"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -21,7 +21,7 @@ pi = [
     "pyserial",
 ]
 gpu = [
-    "mp4-sim @ git+https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git@v0.2.0",
+    "mp4-sim @ git+https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git@v0.3.0",
     "mjlab",
     "mujoco",
     "mujoco-warp",

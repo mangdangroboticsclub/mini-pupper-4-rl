@@ -9,8 +9,8 @@
 #   bash scripts/install/install.sh [--mode auto|gpu|cpu] [--venv .venv]
 #                                   [--python 3.12] [--dry-run] [--skip-verify]
 #
-# MP4_SIM_SOURCE: where mp4-sim comes from (default: its v0.2.0 release on GitHub): a folder (a mini_pupper_4_sim
-# checkout), or a pip URL such as git+file:///path/to/mini_pupper_4_sim@v0.2.0. Headless Linux rendering: export
+# MP4_SIM_SOURCE: where mp4-sim comes from (default: its v0.3.0 release on GitHub): a folder (a mini_pupper_4_sim
+# checkout), or a pip URL such as git+file:///path/to/mini_pupper_4_sim@v0.3.0. Headless Linux rendering: export
 # MUJOCO_GL=egl.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ VENV_DIR=".venv"
 PYTHON="3.12"
 DRY_RUN=0
 SKIP_VERIFY=0
-SIM_DEFAULT="git+https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git@v0.2.0"
+SIM_DEFAULT="git+https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git@v0.3.0"
 SIM_SOURCE="${MP4_SIM_SOURCE:-$SIM_DEFAULT}"
 
 while [[ $# -gt 0 ]]; do

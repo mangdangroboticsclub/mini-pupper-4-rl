@@ -1,16 +1,22 @@
 #!/usr/bin/env python
-"""Fine-tune the walker with PPO on the walker's training env (``walker.task``), anchored to a parent policy
-(``anchor_ppo.AnchorPPO``).
+"""Train the walker with PPO on the walker's training env (``walker.task``): fine-tune a parent anchored to a policy
+(``anchor_ppo.AnchorPPO``), or start from scratch.
 
     python -m mp4_rl.skills.walker.train --resume mp4_rl/skills/walker/checkpoints/sku2/walker_start/model_6297.pt \\
         --anchor mp4_rl/skills/walker/checkpoints/sku2/walker_start/model_6297.pt --actuator md300 --limits --stand-offset-abd 12 \\
         --attachment-lidar 0.5 --omni-mix spin_up --cmd-full --cmd-ramp 300 --envs 1024 --iters 1000 --seed 1
 
-``mp4_rl/skills/walker/recipes/sku2/step1.sh`` to ``step4.sh`` hold the fine-tuning steps' command lines.
+``mp4_rl/skills/walker/recipes/sku2/step1.sh`` to ``step4.sh`` hold the fine-tuning steps' command lines;
+``mp4_rl/skills/walker/recipes/sku4q/`` trains the Mini Pupper 4Q's walker from scratch.
 
-**Resume** (required): actor, critic, std, optimizer and iteration from ``--resume`` (``model_k.pt``; its run's
-``config.json`` beside it gives the action scale and the actor's history); learning rate ``--lr0`` (1e-4), the critic
-warmed up first (``--critic-warmup``, value-only updates; the anchor's hold starts after them).
+**Resume**: actor, critic, std, optimizer and iteration from ``--resume`` (``model_k.pt``; its run's ``config.json``
+beside it gives the action scale and the actor's history); learning rate ``--lr0`` (1e-4), the critic warmed up first
+(``--critic-warmup``, value-only updates; the anchor's hold starts after them).
+
+**From scratch** (``--fresh``, instead of ``--resume``): a new actor and critic (ELU 128-128-64, the action std starting
+at ``--init-std``), the walker's action scale (``--action-scale``: 0.25 rad on the abductions, 0.5 on the hips and
+knees) and observation history (``--history``, 10 frames), the command curriculum from this run's first iteration. Give
+it the learning rate of a new network (``--lr0 1e-3``) and no critic warm-up (``--critic-warmup 0``).
 
 **Anchor** (``--anchor``): a checkpoint (``.pt``: its actor) or an exported policy directory (``policy.npz``, rescaled to
 this run's action scale). A 45-input network reads the clean ``anchor`` observation group; a network as wide as the actor (a parent with history) reads the actor's own observation. Beta ``--beta0`` held
@@ -68,11 +74,20 @@ PREV_ACTION = slice(33, 45)      # policy.OBS_TERMS: the previous action in the 
 LIDAR = Attachment((35.0, 35.0), (43.2, 43.2), (43.0, 43.0), 19.0)    # the robot's lidar, LDROBOT STL-06P
 CLASSIC = {"fwd_vx_end": 0.20, "omni_speed_end": 0.20, "spin_wz_end": 2.0, "turn_wz_end": 1.0, "omni_wz_end": 1.0}
 PARENT = {"fwd_vx": 0.12, "omni_speed": 0.12, "spin_wz": 1.0, "turn_wz": 0.6, "omni_wz": 0.6}
+WALK_ACTION_SCALE = (0.25, 0.5, 0.5)    # rad per unit action (abduction, hip, knee): the walker's
+WALK_HISTORY = 10                       # observation frames: the walker's
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--resume", required=True, help="the parent's model_<k>.pt (its run's config.json beside it)")
+    start = ap.add_mutually_exclusive_group(required=True)
+    start.add_argument("--resume", help="the parent's model_<k>.pt (its run's config.json beside it)")
+    start.add_argument("--fresh", action="store_true", help="a new actor and critic: train from scratch")
+    ap.add_argument("--action-scale", type=float, nargs=3, default=WALK_ACTION_SCALE, metavar=("ABD", "HIP", "KNEE"),
+                    help="--fresh: rad per unit action (default the walker's 0.25 0.5 0.5)")
+    ap.add_argument("--history", type=int, default=WALK_HISTORY,
+                    help="--fresh: the observation frames the actor reads (default the walker's 10)")
+    ap.add_argument("--init-std", type=float, default=0.5, help="--fresh: the action std at the start")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--envs", type=int, default=1024)
@@ -306,6 +321,7 @@ def runner_cfg(a, alg_extra: dict) -> dict:
             value_loss_coef=1.0, use_clipped_value_loss=True, clip_param=0.2, entropy_coef=a.entropy_coef,
             num_learning_epochs=5, num_mini_batches=4, learning_rate=a.lr0, schedule="adaptive", gamma=0.99,
             lam=0.95, desired_kl=0.01, max_grad_norm=1.0, class_name="mp4_rl.common.anchor_ppo:AnchorPPO")))
+    cfg["actor"]["distribution_cfg"]["init_std"] = float(getattr(a, "init_std", 0.5))
     cfg["algorithm"].update(lr_min=1.0e-5, lr_max=a.lr_max)
     cfg["algorithm"].update(alg_extra)
     return cfg
@@ -370,6 +386,15 @@ def anchor_setup(a, log_dir: Path, action_scale, actor_width: int, src_scale) ->
                 anchor_hold_iters=a.critic_warmup + a.beta_hold, anchor_decay_iters=a.beta_decay,
                 anchor_obs_group=group, anchor_mask=a.anchor_mask,
                 anchor_range={"range_vx": vx, "range_omni": omni, "range_wz": wz, "range_walk_wz": walk})
+
+
+def fresh_options(a) -> dict:
+    """``--fresh``: the run options a parent's config would give (action scale per joint, history)."""
+    if a.history < 1:
+        raise SystemExit("--history: at least 1 frame")
+    if min(a.action_scale) <= 0:
+        raise SystemExit("--action-scale: > 0")
+    return {"action_scale": [float(v) for v in a.action_scale] * 4, "history": int(a.history)}
 
 
 def resume_step(path) -> int:
@@ -441,10 +466,15 @@ def main(argv=None):
 
     guard = limits_guard(a)
     print("limits contract", json.dumps(guard), flush=True)
-    resume = Path(a.resume).resolve()
-    src = json.loads((resume.parent / "config.json").read_text())
-    src_opts = src["task"]["options"]
-    start = resume_step(resume)
+    if a.resume:
+        resume = Path(a.resume).resolve()
+        src = json.loads((resume.parent / "config.json").read_text())
+        src_opts = src["task"]["options"]
+        start = resume_step(resume)
+    else:                       # --fresh
+        resume, src, src_opts, start = None, {}, fresh_options(a), 0
+        if a.anchor_push_mask is not None and not a.anchor:
+            raise SystemExit("--anchor-push-mask needs an anchor")
     opt = walker_options(a, src_opts, start)
     env_cfg = make_walker_env_cfg(opt)
     env_cfg.seed = a.seed
@@ -458,8 +488,9 @@ def main(argv=None):
     runner = MjlabOnPolicyRunner(RslRlVecEnvWrapper(env, clip_actions=1.0), cfg, str(log_dir), "cuda:0")
     if not np.allclose(src_opts["action_scale"], opt.action_scale):
         raise SystemExit("the parent's action scale differs (a resume keeps the action scale)")
-    runner.load(str(resume), map_location="cuda:0",
-                load_cfg={"actor": True, "critic": True, "optimizer": True, "iteration": True})
+    if resume is not None:
+        runner.load(str(resume), map_location="cuda:0",
+                    load_cfg={"actor": True, "critic": True, "optimizer": True, "iteration": True})
 
     env_rec = built_env(env, opt)
     env_rec["limits_contract"] = guard
@@ -472,8 +503,9 @@ def main(argv=None):
     (log_dir / "config.json").write_text(json.dumps({
         "task": describe(opt), "walker_task": True, "runner": cfg,
         "algorithm_class": f"{type(runner.alg).__module__}.{type(runner.alg).__name__}", "noise": "measured",
-        "resume": str(resume), "resume_sha256": sha256(resume), "resume_step": start,
-        "parent_config": {"argv": src.get("argv"), "repo_commit": src.get("repo_commit")},
+        "resume": str(resume) if resume else None, "resume_sha256": sha256(resume) if resume else None,
+        "resume_step": start, "fresh": resume is None, "init_std": cfg["actor"]["distribution_cfg"]["init_std"],
+        "parent_config": {"argv": src.get("argv"), "repo_commit": src.get("repo_commit")} if resume else None,
         "anchor": a.anchor, "anchor_sha256_source": (sha256(Path(a.anchor) / "policy.npz") if a.anchor and
                                                      Path(a.anchor).is_dir() else sha256(Path(a.anchor)) if a.anchor
                                                      else None),

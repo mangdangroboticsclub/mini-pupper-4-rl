@@ -11,8 +11,9 @@
   <img src="media/sku1_rough.gif" width="260" alt="The SKU1 walker on rough ground">
 </p>
 
-A walking policy for the Mini Pupper v4 (top row the SKU2, bottom row the SKU1, in simulation): walks in every
-direction, turns in place and rides out shoves; in simulation it also climbs stairs and walks on rough ground. 
+A walking policy for the Mini Pupper v4 (top row the SKU2, bottom row the SKU1, in simulation; the Mini Pupper 4Q's
+animations follow its training): walks in every direction, turns in place and rides out shoves; in simulation it also
+climbs stairs and walks on rough ground.
 It runs on its own, or with the [get-up](../getup/README.md), which takes over after a fall.
 
 ## Policies
@@ -21,8 +22,9 @@ It runs on its own, or with the [get-up](../getup/README.md), which takes over a
 |---|---|---|---|---|---|
 | SKU2 | [`policies/sku2`](policies/sku2) | 450: 10 frames × 45 (gravity, gyro, joint positions and velocities, last action, command) | 12 joint targets about the stand (±20° abduction, ±60° hip and knee) | 128-128-64, ELU | walking up to 0.20 m/s in every direction, turning in place up to 2.0 rad/s, kicks up to 1.5 m/s, rough ground and stairs, with and without the lidar |
 | SKU1 | [`policies/sku1`](policies/sku1) | the same | the same | the same | the same commands and kicks on the SKU1's plant, rough ground, with and without the SKU1's lidar |
+| Mini Pupper 4Q | [`policies/sku4q`](policies/sku4q) | the same | the same | the same | the SKU1's recipe on the 4Q's plant ([below](#mini-pupper-4q)): in simulation it walks and turns as the SKU1's does; not yet run on the robot |
 
-Both run at 50 Hz with the abductions' stand 12° further out than the calibrated stand (a wider stance is what makes the
+All run at 50 Hz with the abductions' stand 12° further out than the calibrated stand (a wider stance is what makes the
 walker ride out shoves; the policy's metadata carries the offset and the runner applies it). The command is
 `[vx, vy, wz]`; with no turn commanded, a heading loop holds the direction the robot faced at the start. Each policy
 folder holds `policy.npz` (the network and its metadata, [POLICY_CONTRACT.md](../../../docs/POLICY_CONTRACT.md)),
@@ -42,10 +44,15 @@ flowchart LR
   pol2 -->|"export --robot sku1:<br/>the anchor"| ft1
   ft1 --> ckpt1[/"checkpoints/sku1/walker/<br/>model_11792.pt"/]
   ckpt1 -->|export| pol1(["policies/sku1"])
+  flat4q["sku4q/start_flat.sh<br/>from scratch, 4Q plant, flat<br/>seed 11, 3000 it."] --> rough4q["sku4q/start_rough.sh<br/>rough ground, kicks<br/>seed 21, 3000 it."]
+  rough4q --> steps4q["sku4q/step1.sh to step4.sh<br/>the SKU2's steps on the 4Q plant<br/>seeds 71, 81, 91, 101"]
+  steps4q --> step5q["sku4q/step5.sh<br/>rough ground, the SKU1's fine-tune<br/>seed 211, 1000 it."]
+  step5q -->|export| pol4q(["policies/sku4q"])
 ```
 
 Every step resumes its parent checkpoint and is anchored to the walker it started from (below): it keeps its gait
-where it already walked and learns the rest.
+where it already walked and learns the rest. The Mini Pupper 4Q's chain starts from nothing (a new actor and critic) and
+is anchored to its own starting walker.
 
 ## On the robot
 
@@ -56,11 +63,13 @@ flowchart LR
   pi -->|"servo targets, 50 Hz, UART"| esp["ESP32: Mini Pupper v4 firmware"]
   esp -->|"STATE 200 Hz: joints, IMU"| pi
   walker1(["policies/sku1"]) -->|"the firmware's own tools"| esp1["SKU1 ESP32: Mini Pupper v4 firmware<br/>runs the walker and the get-up"]
+  walker4q(["policies/sku4q"]) -->|"the firmware's tools/policy_to_mpxp.py"| unoq["UNO Q: Mini Pupper 4Q firmware<br/>runs the walker and the get-up"]
 ```
 
 On the SKU2 the runner on the Raspberry Pi runs the walker and switches to the get-up on a detected fall:
 [the SKU2 robot guide](../getup/docs/ROBOT_SKU2.md). On the SKU1 both policies run on the ESP32 with the Mini Pupper v4
-firmware: [the SKU1 robot guide](../getup/docs/ROBOT_SKU1.md).
+firmware: [the SKU1 robot guide](../getup/docs/ROBOT_SKU1.md). On the Mini Pupper 4Q both run on the UNO Q with the
+Mini Pupper 4Q firmware: [the 4Q robot guide](../getup/docs/ROBOT_SKU4Q.md).
 
 ## Quick start
 
@@ -137,6 +146,67 @@ makes before training, unless `ANCHOR` names another:
 
 The export keeps the network and takes the decoder's clamps from the SKU1's calibration and joint limits. The script
 takes `[SEED] [PARENT] [ITERS]` and `ENVS`, `OUT`, `ANCHOR`, `EXTRA` from the environment; output in `runs/walker_sku1/`.
+
+### Mini Pupper 4Q
+
+The 4Q's walker is trained from scratch, nothing carried over from the SKU2 or the SKU1: a new actor and critic on the
+4Q's simulated plant, then the SKU2's four steps and the SKU1's rough-ground fine-tune on top. The plant in every run:
+the 4Q (`--robot sku4q`): its model (the SKU1's legs and MD-300 servos on the UNO Q's body, the hips 100.1 mm apart, no
+media carrier or camera), its calibration, the SKU1's joint limits traced on the same legs at the 4Q's calibration, its
+weighed masses (`sku4q_masses_424g.json`, 424 g); the get-up's self-collision; the whole robot's centre of mass drawn
+61-70 mm above the floor; the MD-300 servo model on a 3S supply; no lidar.
+
+```sh
+sh mp4_rl/skills/walker/recipes/sku4q/start_flat.sh     # from scratch
+sh mp4_rl/skills/walker/recipes/sku4q/start_rough.sh    # from the newest start_flat run, and so on: each script
+sh mp4_rl/skills/walker/recipes/sku4q/step1.sh          # resumes the last checkpoint of the newest run of the one
+sh mp4_rl/skills/walker/recipes/sku4q/step2.sh          # before it
+sh mp4_rl/skills/walker/recipes/sku4q/step3.sh
+sh mp4_rl/skills/walker/recipes/sku4q/step4.sh
+sh mp4_rl/skills/walker/recipes/sku4q/step5.sh
+```
+
+| Recipe | Parent | Anchor | Seed | Iterations | What it does |
+|---|---|---|---|---|---|
+| `sku4q/start_flat.sh` | none (`--fresh`) | none | 11 | 3000 | Learns to walk: flat ground, the starting command ranges (0.12 m/s, 1.0 rad/s turning in place), light kicks, 4096 robots |
+| `sku4q/start_rough.sh` | start_flat's last checkpoint | none | 21 | 3000 | Rough ground from the easiest level up, kicks up to 1.5 m/s from its iteration 1000: the 4Q's starting checkpoint |
+| `sku4q/step1.sh` | start_rough's last checkpoint | the starting checkpoint | 71 | 1000 | The SKU2's step 1: wider commands, the narrow stair flights, kicks |
+| `sku4q/step2.sh` | step 1's last checkpoint | the starting checkpoint | 81 | 1500 | The SKU2's step 2: the full range, the heading hold |
+| `sku4q/step3.sh` | step 2's last checkpoint | the starting checkpoint | 91 | 1000 | The SKU2's step 3: more turning in place |
+| `sku4q/step4.sh` | step 3's last checkpoint | the starting checkpoint | 101 | 1000 | The SKU2's step 4: partial turns pay |
+| `sku4q/step5.sh` | step 4's last checkpoint | step 4's walker, the whole range | 211 | 1000 | The SKU1's fine-tune: rough ground, held to step 4's stairs and kicks |
+| `sku4q/from_sku2.sh` | `checkpoints/sku2/walker/model_10793.pt` | the SKU2's walker exported for the 4Q, the whole range | 210 | 1000 | A second route, not from scratch: the SKU1's fine-tune on the 4Q's plant, as the SKU1's walker was made |
+
+`tools/train_sku4q.py` runs the seven recipes (and the get-up's two) in order with one command, each from the stage
+before it, and exports and checks the result; `tools/train_sku4q_from_sku2.py` does the same for the second route
+(`from_sku2.sh` of both skills, in `runs/from_sku2/`), which takes one run per policy on recipes that made the SKU1's. On Windows each recipe runs with
+`.venv\Scripts\python.exe tools\run_recipe.py <recipe>.sh`
+([INSTALL.md](../../../docs/INSTALL.md#windows), and the [4Q robot guide](../getup/docs/ROBOT_SKU4Q.md#on-windows) for the
+whole chain).
+
+**State of the two routes.** The first full-size run of `start_flat.sh` (seed 11, RTX 4090) gave a walker that stays up
+but shuffles: at iteration 2600 `Episode_Reward/progress` 0.42 and `Curriculum/yaw_sign/ratio_*` 0.2-0.3, where the
+SKU2's starting walker scores 1.1-1.5 and 0.7-0.9 on the same settings, `Metrics/air_time_mean` 2.2 s (0.06-0.09 s) and
+an action std still at 0.43 (0.07). The steps after it hold to that gait, so until the from-scratch start is reworked
+the route to use for the 4Q's walker is the second one, `from_sku2.sh`, the recipe that made the SKU1's.
+
+Steps 1-4 have the SKU2's settings and step 5 the SKU1 fine-tune's, with the 4Q's plant instead of theirs
+(`tests/cpu/test_sku4q.py` checks the flags against the SKU2's scripts). Each script takes its seed, parent and
+iterations as arguments, and `ENVS`, `OUT`, `ANCHOR` (steps), `EXTRA` from the environment; output in
+`runs/walker_sku4q_<stage>/`. Before going on from a stage, look at its run: the training's mean episode length and
+reward (the TensorBoard logs in the run folder) and, from `start_rough` on, an evaluation of its export (below). Export
+step 5's last checkpoint for the robot, check it and evaluate it:
+
+```sh
+.venv/bin/python -m mp4_rl.common.export runs/walker_sku4q_step5/<run>/model_<k>.pt mp4_rl/skills/walker/policies/sku4q
+.venv/bin/python tools/train_sku4q.py --check mp4_rl/skills/walker/policies/sku4q     # the 4Q's policy check
+sh mp4_rl/skills/walker/eval/sku4q.sh runs/eval_walker_sku4q omni_s21 push_s21 wrough_s21 wstairs_s21 classic_s21
+.venv/bin/python mp4_rl/skills/walker/eval/score.py runs/eval_walker_sku4q
+```
+
+On one RTX 4090 (24 GB) a run at a time, expect about a day for the whole chain (the 4096-robot start stages are the
+longest); `ENVS` lower makes a stage fit a smaller card. The export writes the 4Q's calibration and joint limits beside
+the policy; the [4Q robot guide](../getup/docs/ROBOT_SKU4Q.md) takes it to the robot.
 
 These are the settings of the shipped policies, not a promise of the same numbers: a run's result depends on its seed and
 the machine.
@@ -237,6 +307,9 @@ as a quick check rather than a result (give it its own `OUT`: a finished evaluat
 QUICK=1 sh mp4_rl/skills/walker/eval/sku2.sh runs/eval_walker_quick omni_s21 push_s21
 ```
 
+**On the Mini Pupper 4Q:** `eval/sku4q.sh` runs them on the 4Q's plant (no lidar jobs), by default for
+`policies/sku4q`; `WALKER` selects another walker exported for the 4Q.
+
 **On the SKU1:** `eval/sku1.sh` runs the same evaluations on the SKU1's plant, by default for `policies/sku1`; `WALKER`
 selects another walker exported for the SKU1, for example the SKU2 walker as it is:
 
@@ -275,12 +348,15 @@ media/             the animations above
 task.py            the task: commands, rewards (tracking, heading hold, clearance, stumble, progress), kicks, curricula
 terrain.py         the training terrain: rough ground and narrow stair flights
 train.py           the trainer (python -m mp4_rl.skills.walker.train)
-eval/              omni.py, push.py, terrain.py, gait_metrics.py; sku2.sh and sku1.sh run them, score.py prints the tables
+eval/              omni.py, push.py, terrain.py, gait_metrics.py; sku2.sh, sku1.sh and sku4q.sh run them, score.py prints
+                   the tables
 recipes/sku2/      step1.sh to step4.sh
 recipes/sku1/      finetune.sh
-policies/sku2/, policies/sku1/        the exported policies
+recipes/sku4q/     start_flat.sh, start_rough.sh, step1.sh to step5.sh (from scratch)
+policies/sku2/, policies/sku1/, policies/sku4q/        the exported policies
 checkpoints/sku2/  walker_start/ (where the recipe starts) and walker/ (its last checkpoint)
 checkpoints/sku1/  walker/ (the SKU1 recipe's last checkpoint)
+checkpoints/sku4q/ the 4Q's, once trained (README.md)
 ```
 
 The shared code it uses is in `mp4_rl/common/` (the policy interface, export, PPO with the anchor, the simulation

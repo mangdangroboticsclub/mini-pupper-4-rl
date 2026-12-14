@@ -1,7 +1,7 @@
 # The policy interface
 
-What a policy observes and what its output does on a Mini Pupper v4. The interface is the same for the SKU2 and the SKU1;
-policies ship for both robots; the runner and the examples below are the SKU2's. `mp4_rl/common/policy.py` (with `mp4_sim.calibration`) is the reference
+What a policy observes and what its output does on a Mini Pupper v4. The interface is the same for the SKU2, the SKU1
+and the Mini Pupper 4Q; policies ship for each robot; the runner and the examples below are the SKU2's. `mp4_rl/common/policy.py` (with `mp4_sim.calibration`) is the reference
 implementation (numpy only, imported by the runner on the Pi); the training environment implements the same arithmetic in
 torch (`common/mdp.py`), and `tests/` checks that the two agree. If the interface changes, this document, `common/policy.py` and the
 exporter change together.
@@ -225,8 +225,8 @@ JSON in `policy.npz`. The runner reads:
 `limits`, `activation`, `obs`, `hidden`, `obs_normalizer` (the get-up), `checkpoint_sha256` and `source_policy_sha256` describe where
 the policy came from; the runner doesn't need them. A policy exported for the SKU1 (`--robot sku1`) also has `robot`
 (`sku1`, and in its `legs` block), its `contract_sha256` and `bounds` are the SKU1's, and its folder carries
-`sku1_contract.json` and `sku1_joint_limits.json`; the runner refuses it (the SKU2's model hash). `leg_leg_contacts` and
-`display_collision`, present only when true, record contact options the policy was trained with; the evaluators take them
+`sku1_contract.json` and `sku1_joint_limits.json`; the runner refuses it (the SKU2's model hash). A policy exported for
+the 4Q (`--robot sku4q`) is the same with `sku4q`. `leg_leg_contacts` and `display_collision`, present only when true, record contact options the policy was trained with; the evaluators take them
 as their default. `legs` also records the model's geometry and its path inside the package; the
 runner compares the names and the hash, never the path. No value is a path on anyone's machine.
 
