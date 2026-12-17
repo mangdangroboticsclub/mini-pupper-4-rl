@@ -23,6 +23,15 @@ What it adds to the evaluation env (``common.env.make_terrain_env_cfg``):
 - **disturbances:** mjlab's 0.05 m/s box push or ``PushKick`` tiers (``push_range`` / ``topple_range``);
 - **plant draws:** friction, base mass x U(0.9, 1.1), the feet's contact softness, and an ``attachment`` (``mp4_sim.envs.attachment``,
   per robot; with ``present`` a share of robots carry it).
+
+With ``sprint`` (``walker.sprint.SprintOptions``, the second argument of ``make_walker_env_cfg``; None: none of this):
+- **commands:** a share of the resamples on the non-stair columns is drawn from the Grid Adaptive curriculum
+  (``walker.sprint.GridCurriculum``, mode ``sprint``): vx and wz from an open cell, vy = 0, no heading loop. While such
+  a command runs, the command term averages two tracking kernels (after ``settle_s``); when the command ends, a command
+  scored for at least ``min_s`` is judged and a success opens the cell's neighbours (``Curriculum/sprint/<k>``);
+- **rewards:** the tracking kernels' widths (``track_lin_std``, ``track_ang_std``) and ``base_sink`` (the body lower
+  than its stand); with ``heading_share`` a share of the sprint commands is held by the PI heading loop as on the robot,
+  and ``heading_weight`` pays for the heading kept on those (``sprint_heading_hold``).
 """
 from __future__ import annotations
 
@@ -58,6 +67,7 @@ from mp4_rl.common.env import (
 )
 from mp4_rl.common.policy import ABDUCTION
 from mp4_rl.skills.walker import terrain as wt
+from mp4_rl.skills.walker.sprint import SPRINT_MODE, SprintOptions, kernel
 
 # ---------------------------------------------------------------------------------------------------- commands
 # Shares per resample on the non-stair columns: forward (the forward draw, never standing), omni walk, spin in place,
@@ -73,7 +83,7 @@ TURN_WZ = (0.2, 0.6)            # rad/s: a walk-and-turn's |wz|, random sign (th
 OMNI_MIN_CMD = 0.02             # m/s: PathTracker (omni): below this commanded speed nothing is walked
 OMNI_CLEAR_GRID = (0.03, 0.015)  # m: the clearance grid with omni (size, resolution): 3 x 3 rays, +-15 mm about the foot
 STAIR_FAMILY_PREFIXES = ("stairs", "jstairs")
-MODES = ("forward", "omni", "spin", "stand", "walk_turn")
+MODES = ("forward", "omni", "spin", "stand", "walk_turn", "sprint")      # "sprint": walker.sprint.SPRINT_MODE
 
 
 @dataclass
@@ -181,7 +191,11 @@ class RelativeHeadingCommand(UniformVelocityCommand):
     0 forward, 1 omni walk, 2 spin, 3 standing, 4 walk-and-turn), after the forward draw (whose draws it leaves as they
     were). The random draws for modes 0-3 come first, in a fixed order; walk-and-turn draws two more only when its
     share is > 0. ``env.walker_omni_ep`` marks the episodes with an omni walk, a spin or a walk-and-turn. The ranges follow
-    the curriculum (``ranges_now``)."""
+    the curriculum (``ranges_now``).
+
+    ``sprint`` (``SprintOptions``) on ``omni_cols``: after the omni draw, a share of the envs take vx and wz from the
+    grid curriculum (``omni_mode`` 5, vy = 0, no heading loop, never standing); ``sprint_cell`` is each env's cell (-1:
+    not a sprint command). Its random draws come last and only with a sprint, so a run without one draws as before."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
@@ -193,6 +207,19 @@ class RelativeHeadingCommand(UniformVelocityCommand):
         self._integ = torch.zeros(self.num_envs, device=self.device)
         self._fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         self.fast_stats = {"fast_frac": 0.0, "yaw_zero_frac": 0.0}    # the last resample's (omni columns' walks/spins)
+        self.grid = None
+        if cfg.sprint is not None:
+            if cfg.omni_mix is None:
+                raise ValueError("a sprint needs the omni mix (its commands are drawn on the omni columns)")
+            self.grid = cfg.sprint.grid(self.device)
+            self.sprint_cell = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
+            self._sp_t = torch.zeros(self.num_envs, device=self.device)        # s since the sprint command was drawn
+            self._sp_n = torch.zeros(self.num_envs, device=self.device)        # scored steps
+            self._sp_lin = torch.zeros(self.num_envs, device=self.device)      # the kernels' sums over them
+            self._sp_ang = torch.zeros(self.num_envs, device=self.device)
+            self._sp_block = None
+            self.sprint_held = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self.sprint_log = {**self.grid.stats()}     # the last closed rollout block's (``sprint_stats``)
 
     def ranges_now(self) -> dict:
         c = self.cfg
@@ -216,6 +243,8 @@ class RelativeHeadingCommand(UniformVelocityCommand):
         return super().reset(env_ids)
 
     def _resample_command(self, env_ids):
+        if self.grid is not None:
+            self._sprint_judge(env_ids)
         keep = self.heading_target[env_ids].clone()
         keep_i = self._integ[env_ids].clone()
         super()._resample_command(env_ids)
@@ -237,7 +266,77 @@ class RelativeHeadingCommand(UniformVelocityCommand):
                 self._integ[ids] = torch.where(fresh, 0.0, keep_i[nar])
         if self.cfg.omni_mix is not None:
             self._omni(env_ids)
+        if self.grid is not None:
+            self._sprint_draw(env_ids)
         self._fresh[env_ids] = False
+
+    # -------------------------------------------------------------------------------- the sprint (walker.sprint)
+    def _sprint_judge(self, env_ids):
+        """The sprint commands ending now: those scored for at least ``min_s`` go to the grid with their mean kernels
+        and whether the episode ended in a fall (``GridCurriculum.update``)."""
+        c = self.cfg.sprint
+        cell = self.sprint_cell[env_ids]
+        n = self._sp_n[env_ids]
+        judged = (cell >= 0) & (n * self._env.step_dt >= c.min_s - 1e-6)
+        if not bool(judged.any()):
+            return
+        ids = env_ids[judged]
+        tm = getattr(self._env, "termination_manager", None)
+        fell = tm.terminated[ids] if tm is not None else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        self.grid.update(cell[judged], self._sp_lin[ids] / n[judged], self._sp_ang[ids] / n[judged], c.thresholds,
+                         fell=fell)
+
+    def _sprint_draw(self, env_ids):
+        c = self.cfg.sprint
+        self.sprint_cell[env_ids] = -1
+        self.sprint_held[env_ids] = False
+        for buf in (self._sp_t, self._sp_n, self._sp_lin, self._sp_ang):
+            buf[env_ids] = 0.0
+        on = self._narrow(env_ids, self.cfg.omni_cols)
+        if not bool(on.any()):
+            return
+        ids = env_ids[on]
+        ids = ids[torch.rand(len(ids), device=self.device) < c.share]
+        if len(ids) == 0:
+            return
+        vx, wz, cell = self.grid.sample(len(ids))
+        cmd = torch.stack((vx, torch.zeros_like(vx), wz), dim=-1)
+        self.vel_command_b[ids] = cmd
+        self.vel_command_w[ids] = cmd
+        self.is_standing_env[ids] = False
+        self.is_heading_env[ids] = False
+        self.omni_mode[ids] = SPRINT_MODE
+        self.sprint_cell[ids] = cell
+        self._env.walker_omni_ep[ids] = True
+        if c.heading_share > 0 and self.cfg.heading_command:
+            # held by the heading loop, as on the robot: the heading at the next update is the target, wz the loop's;
+            # these commands train, the grid does not judge them (their yaw rate is not the cell's)
+            held = ids[torch.rand(len(ids), device=self.device) < c.heading_share]
+            self.sprint_held[held] = True
+            self.sprint_cell[held] = -1
+            self.is_heading_env[held] = True
+            self._offset[held] = 0.0
+            self._pending[held] = True
+            self._integ[held] = 0.0
+
+    def _update_metrics(self):
+        super()._update_metrics()
+        if self.grid is None:
+            return
+        c = self.cfg.sprint
+        b = int(self._env.common_step_counter) // SPRINT_LOG_STEPS
+        if b != self._sp_block:
+            if self._sp_block is not None:
+                self.sprint_log = self.grid.stats()
+            self._sp_block = b
+        self._sp_t += self._env.step_dt
+        on = ((self.sprint_cell >= 0) & (self._sp_t > c.settle_s)).float()
+        v = self.robot.data.root_link_lin_vel_b[:, :2]
+        w = self.robot.data.root_link_ang_vel_b[:, 2]
+        cmd = self.vel_command_b
+        self._sp_lin += on * kernel(((v - cmd[:, :2]) ** 2).sum(-1), c.std[0])
+        self._sp_ang += on * kernel((w - cmd[:, 2]) ** 2, c.std[1])
+        self._sp_n += on
 
     def _omni(self, env_ids):
         on = self._narrow(env_ids, self.cfg.omni_cols)
@@ -338,6 +437,7 @@ class RelativeHeadingCommandCfg(UniformVelocityCommandCfg):
     fast_speed: tuple = (0.15, 0.20)
     fast_wz: tuple = (1.5, 2.0)
     yaw_zero_share: float = 0.0
+    sprint: SprintOptions | None = None
 
     def build(self, env):
         return RelativeHeadingCommand(self, env)
@@ -352,6 +452,20 @@ def command_range(env, env_ids, command_name: str = "twist"):
     if t.cfg.fast_share > 0 or t.cfg.yaw_zero_share > 0:
         out.update({k: torch.tensor(v) for k, v in t.fast_stats.items()})
     return out
+
+
+SPRINT_KEYS = ("area", "vx_max", "vx_min", "wz_max", "success", "fell", "judged")
+SPRINT_LOG_STEPS = 24       # env steps per logged block (a PPO rollout)
+
+
+def sprint_stats(env, env_ids, command_name: str = "twist"):
+    """The sprint grid's state, logged as ``Curriculum/sprint/<k>``: the open cells' share of the grid (``area``), the
+    fastest commands that can be drawn (``vx_max``, ``vx_min``, ``wz_max``) and, over the commands judged in the last
+    closed block of ``SPRINT_LOG_STEPS`` env steps, their number and the share that succeeded and that fell."""
+    t = env.command_manager.get_term(command_name)
+    if getattr(t, "grid", None) is None:
+        return None
+    return {k: torch.tensor(float(t.sprint_log[k])) for k in SPRINT_KEYS}
 
 
 # ---------------------------------------------------------------------------------------------------- stairs
@@ -760,6 +874,24 @@ def abduction_deviation_l2(env):
     return (mdp.servo_action(env).true_rel()[:, list(ABDUCTION)] ** 2).sum(-1)
 
 
+def sprint_heading_hold(env, std: float, command_name: str = "twist"):
+    """exp(-(heading error / ``std``)^2) on the sprint commands the heading loop holds (``SprintOptions.heading_share``),
+    0 elsewhere: what the robot's loop leaves of the heading it holds, so a run that keeps its line pays."""
+    t = env.command_manager.get_term(command_name)
+    held = getattr(t, "sprint_held", None)
+    err = getattr(t, "heading_error", None)
+    if held is None or err is None:
+        return torch.zeros(env.num_envs, device=env.device)
+    return torch.exp(-(err / std) ** 2) * held.float()
+
+
+def base_sink_l2(env, floor: float, sensor_name: str = "body_scan"):
+    """How far the base is below ``floor`` (m above the terrain: the body scan's mean height), squared; 0 above it.
+    A fast runner tends to sink its body (the paper's observation); the body may rise freely."""
+    h = envs_mdp.height_scan(env, sensor_name).mean(-1)
+    return (floor - h).clamp(min=0.0) ** 2
+
+
 def leg_contacts(env, sensor_name: str = "leg_contact"):
     return (env.scene[sensor_name].data.found > 0).float().sum(-1)
 
@@ -937,8 +1069,10 @@ def sub_terrains(opt: WalkerOptions) -> dict:
     raise ValueError(f"unknown walker terrain {opt.terrain!r}")
 
 
-def make_walker_env_cfg(opt: WalkerOptions | None = None):
+def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions | None = None):
     opt = opt or WalkerOptions()
+    if sprint is not None and opt.omni_mix is None:
+        raise ValueError("a sprint needs omni_mix (its commands are drawn on the omni columns)")
     if opt.heading != "loop":
         raise ValueError("the walker trainer ports the heading loop only (heading='loop')")
     if opt.fixed_command is not None or opt.level is not None:
@@ -993,7 +1127,7 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None):
         spin_wz_max=tuple(opt.spin_wz_max), turn_wz_max=tuple(opt.turn_wz_max), ramp_iters=int(opt.cmd_ramp_iters),
         ramp_start_step=int(opt.cmd_ramp_start_step), fast_share=float(opt.cmd_fast_share),
         fast_speed=tuple(opt.fast_speed), fast_wz=tuple(opt.fast_wz), yaw_zero_share=float(opt.yaw_zero_share),
-        entity_name="robot", resampling_time_range=tuple(opt.resample_s), heading_command=True,
+        sprint=sprint, entity_name="robot", resampling_time_range=tuple(opt.resample_s), heading_command=True,
         heading_control_stiffness=opt.heading_kp, rel_standing_envs=opt.rel_standing, rel_heading_envs=opt.rel_heading,
         debug_vis=False,
         ranges=UniformVelocityCommandCfg.Ranges(lin_vel_x=(0.0, opt.vx_max), lin_vel_y=(0.0, 0.0),
@@ -1030,8 +1164,10 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None):
 
     # rewards (the walker's, in their order)
     r = {
-        "track_lin_vel": RewardTermCfg(func=track_lin_vel_xy_exp, weight=2.0, params={"std": 0.10}),
-        "track_ang_vel": RewardTermCfg(func=track_ang_vel_z_exp, weight=1.0, params={"std": 0.25}),
+        "track_lin_vel": RewardTermCfg(func=track_lin_vel_xy_exp, weight=2.0,
+                                       params={"std": sprint.track_lin_std if sprint else 0.10}),
+        "track_ang_vel": RewardTermCfg(func=track_ang_vel_z_exp, weight=1.0,
+                                       params={"std": sprint.track_ang_std if sprint else 0.25}),
         "lin_vel_z": RewardTermCfg(func=lin_vel_z_l2, weight=-1.0),
         "ang_vel_xy": RewardTermCfg(func=ang_vel_xy_l2, weight=-0.10),
         "torques": RewardTermCfg(func=mdp.torques_l2, weight=-1.0e-4),
@@ -1073,6 +1209,14 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None):
         if not shares:
             raise ValueError("spin_progress acts on the omni mix's spins and walk-and-turns: needs omni_mix")
         r["spin_progress"] = RewardTermCfg(func=spin_progress, weight=opt.spin_progress_weight)
+    if sprint is not None and sprint.heading_share > 0 and opt.heading_law != "pi":
+        raise ValueError("sprint heading_share: the robot's PI heading loop (heading_law 'pi')")
+    if sprint is not None and sprint.heading_weight:
+        r["sprint_heading"] = RewardTermCfg(func=sprint_heading_hold, weight=sprint.heading_weight,
+                                            params={"std": sprint.heading_std})
+    if sprint is not None and sprint.base_sink:
+        floor = BODY_SCAN_STAND_Z + shift - sprint.base_sink_margin_mm / 1000.0
+        r["base_sink"] = RewardTermCfg(func=base_sink_l2, weight=sprint.base_sink, params={"floor": floor})
     if opt.yaw_sign_stats:
         r["yaw_sign"] = RewardTermCfg(func=YawSignStats, weight=1.0e-9, params={})
     r["path"] = RewardTermCfg(func=PathTracker, weight=1.0e-9, params={"omni": True} if shares else {})
@@ -1105,6 +1249,8 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None):
         raise ValueError("push_fall_grace needs a PushKick tier")
     if shares:
         cfg.curriculum["command_range"] = CurriculumTermCfg(func=command_range, params={})
+    if sprint is not None:
+        cfg.curriculum["sprint"] = CurriculumTermCfg(func=sprint_stats, params={})
     if opt.yaw_sign_stats:
         cfg.curriculum["yaw_sign"] = CurriculumTermCfg(func=yaw_sign_log, params={})
     cfg.sim.njmax = 600

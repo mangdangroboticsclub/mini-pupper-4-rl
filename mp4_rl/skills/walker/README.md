@@ -274,6 +274,26 @@ With `policies/sku1`, on the robot's ESP32:
 
 One take per command, no falls. The printed stairs, rough ground and the lidar were evaluated in simulation.
 
+## Sprint (experimental)
+
+Fast running on flat ground, trained with the Grid Adaptive command curriculum of "Rapid Locomotion via Reinforcement
+Learning" (the MIT Mini Cheetah's 3.9 m/s) on this trainer: [SPRINT.md](SPRINT.md). The code, the recipes
+(`recipes/sku1/sprint.sh`, `recipes/sku2/sprint.sh`) and the speed-ladder evaluation (`eval/sprint.py`) are here.
+
+A SKU1 sprint policy is shipped in `policies/sku1_sprint/` (its checkpoint and command grid in
+`checkpoints/sku1/sprint/`): the SKU1 walker trained 3000 iterations on the sprint, then 1000 more to run straight
+under the robot's heading loop. In simulation, with the heading loop (8 robots per speed, 8 s, flat ground):
+
+| Command | Speed | Off its line after 8 s | Falls |
+|---|---|---|---|
+| 0.30 m/s | 0.31 m/s | 0.11 m | 0 of 8 |
+| 0.50 m/s | 0.53 m/s | 0.04 m | 0 of 8 |
+| 0.70 m/s | 0.67 m/s | 0.03 m | 0 of 8 |
+| 0.90 m/s | 0.72 m/s (the servos' limit) | 0.07 m | 0 of 8 |
+
+The shipped SKU1 walker reaches 0.29 m/s at a 0.50 m/s command with the same action scale. `sprint_sku1.mpxp` in the
+policy's folder is the same network packed for the Mini Pupper v4 firmware (SPRINT.md, "The shipped SKU1 sprint").
+
 ## Evaluation
 
 ```sh
@@ -348,15 +368,18 @@ media/             the animations above
 task.py            the task: commands, rewards (tracking, heading hold, clearance, stumble, progress), kicks, curricula
 terrain.py         the training terrain: rough ground and narrow stair flights
 train.py           the trainer (python -m mp4_rl.skills.walker.train)
+sprint.py          the sprint's command curriculum and options (SPRINT.md)
 eval/              omni.py, push.py, terrain.py, gait_metrics.py; sku2.sh, sku1.sh and sku4q.sh run them, score.py prints
-                   the tables
-recipes/sku2/      step1.sh to step4.sh
-recipes/sku1/      finetune.sh
+                   the tables; sprint.py, the speed ladder
+recipes/sku2/      step1.sh to step4.sh; sprint.sh (experimental)
+recipes/sku1/      finetune.sh; sprint.sh (experimental)
 recipes/sku4q/     start_flat.sh, start_rough.sh, step1.sh to step5.sh (from scratch)
 policies/sku2/, policies/sku1/, policies/sku4q/        the exported policies
+policies/sku1_sprint/                 the SKU1 sprint policy and its firmware file (experimental)
 checkpoints/sku2/  walker_start/ (where the recipe starts) and walker/ (its last checkpoint)
-checkpoints/sku1/  walker/ (the SKU1 recipe's last checkpoint)
+checkpoints/sku1/  walker/ (the SKU1 recipe's last checkpoint); sprint/ (the sprint's, with its command grid)
 checkpoints/sku4q/ the 4Q's, once trained (README.md)
+recipes/sprint.py  the sprint's recipe without a shell
 ```
 
 The shared code it uses is in `mp4_rl/common/` (the policy interface, export, PPO with the anchor, the simulation

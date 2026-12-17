@@ -50,6 +50,18 @@ heading loop at 0.4 rad/s, and an omni walk moving its robot up a terrain level 
 or half a tile, whichever is shorter (``--omni-promote-rel``). ``config.json`` records the argv, the repository commit and
 dirty flag, the parent's and the anchor's hashes, the masses and the built env (total mass, legs, actuator, attachment,
 contract, decoder clamps).
+
+**Sprint** (``walker.sprint``, off unless ``--sprint-share P`` > 0): a share P of the commands on the non-stair columns
+is drawn from the Grid Adaptive curriculum of "Rapid Locomotion via Reinforcement Learning" (arXiv:2205.02824): a grid
+of (vx, wz) cells (``--sprint-vx``, ``--sprint-wz``, ``--sprint-bin``) of which those inside ``--sprint-init-vx`` /
+``--sprint-init-wz`` are open at the start; a command tracked well (``--sprint-thresholds``, kernels ``--sprint-std``)
+opens its cell's neighbours. The run logs ``Curriculum/sprint/vx_max`` (the fastest command that can be drawn) and
+writes the grid to ``sprint_grid.json`` beside every checkpoint; ``--sprint-grid FILE`` starts from a saved grid. With
+it go ``--terrain flat --tile 30`` (the paper trains on flat ground: rough ground costs top speed, and a 1.6 m tile is
+left within two seconds), ``--base-sink`` (the body lower than its stand) and ``--track-lin-std`` / ``--track-ang-std``.
+The parent's action scale bounds the stride (0.5 rad on hip and knee: 60 mm at the stand's height);
+``python -m mp4_rl.common.rescale`` gives the same parent a wider one. ``mp4_rl/skills/walker/recipes/*/sprint.sh``
+hold the command lines. ``--device cpu`` runs a few robots without a GPU, as a check.
 """
 from __future__ import annotations
 
@@ -108,6 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--lr0", type=float, default=1.0e-4)
     ap.add_argument("--lr-max", type=float, default=1.0e-2, help="the adaptive learning rate's ceiling (AnchorPPO lr_max)")
     ap.add_argument("--entropy-coef", type=float, default=0.005)
+    ap.add_argument("--std-floor", type=float, metavar="A",
+                    help="raise the resumed exploration noise to at least A (action units, per servo), once at the "
+                         "start: a converged parent explores little (default: as resumed)")
     # the plant
     servo_choice.add_args(ap)
     add_legs_args(ap, "sku_2")
@@ -198,7 +213,65 @@ def build_parser() -> argparse.ArgumentParser:
                          "0.3 (a partial turn pays; freezing or the wrong way 0)")
     ap.add_argument("--cmd-ramp", type=int, default=0, metavar="N",
                     help="iterations from the parent's ranges to the end ranges (0: the end ranges at once)")
+    # the sprint (walker.sprint: the Grid Adaptive curriculum; off unless --sprint-share > 0)
+    ap.add_argument("--sprint-share", type=float, default=0.0, metavar="P",
+                    help="a share P of the commands on the non-stair columns is drawn from the sprint grid (0: no sprint)")
+    ap.add_argument("--sprint-vx", type=float, nargs=2, metavar=("LO", "HI"), help="the grid's vx limits (m/s)")
+    ap.add_argument("--sprint-wz", type=float, nargs=2, metavar=("LO", "HI"), help="the grid's wz limits (rad/s)")
+    ap.add_argument("--sprint-bin", type=float, nargs=2, metavar=("DVX", "DWZ"), help="a cell's size (m/s, rad/s)")
+    ap.add_argument("--sprint-init-vx", type=float, nargs=2, metavar=("LO", "HI"), help="the cells open at the start")
+    ap.add_argument("--sprint-init-wz", type=float, nargs=2, metavar=("LO", "HI"))
+    ap.add_argument("--sprint-thresholds", type=float, nargs=2, metavar=("LIN", "YAW"),
+                    help="the mean tracking kernels a command needs to open its cell's neighbours")
+    ap.add_argument("--sprint-std", type=float, nargs=2, metavar=("M_S", "RAD_S"), help="those kernels' widths")
+    ap.add_argument("--sprint-settle", type=float, metavar="S", help="s after a new command not scored")
+    ap.add_argument("--sprint-min", type=float, metavar="S", help="s of scored time a command needs to be judged")
+    ap.add_argument("--sprint-step", type=float, metavar="W", help="weight a success adds to its cell and neighbours")
+    ap.add_argument("--sprint-grid", metavar="FILE", help="a sprint_grid.json of an earlier run: start from its weights")
+    ap.add_argument("--track-lin-std", type=float, metavar="M_S", help="sprint: track_lin_vel's kernel width (0.10)")
+    ap.add_argument("--track-ang-std", type=float, metavar="RAD_S", help="sprint: track_ang_vel's kernel width (0.25)")
+    ap.add_argument("--base-sink", type=float, metavar="W",
+                    help="sprint: weight (< 0) of the squared distance (m^2) the body is below its stand height less "
+                         "--base-sink-margin-mm")
+    ap.add_argument("--base-sink-margin-mm", type=float, metavar="MM")
+    ap.add_argument("--sprint-heading-share", type=float, metavar="P",
+                    help="sprint: a share P of the sprint commands held by the PI heading loop, as on the robot")
+    ap.add_argument("--sprint-heading-weight", type=float, metavar="W",
+                    help="sprint: weight of exp(-(heading error / --sprint-heading-std)^2) on those (running straight)")
+    ap.add_argument("--sprint-heading-std", type=float, metavar="RAD")
+    ap.add_argument("--sprint-mirror-wz", action="store_const", const=True,
+                    help="sprint: a success also opens the mirrored turn's cell (left and right practised alike)")
+    ap.add_argument("--tile", type=float, metavar="M", help="the terrain tile's side (default 1.6; flat: one tile)")
+    ap.add_argument("--device", default="cuda:0", help="cpu: a few robots without a GPU, as a check")
     return ap
+
+
+SPRINT_FLAGS = {"sprint_vx": "vx", "sprint_wz": "wz", "sprint_bin": "bin", "sprint_init_vx": "init_vx",
+                "sprint_init_wz": "init_wz", "sprint_thresholds": "thresholds", "sprint_std": "std",
+                "sprint_settle": "settle_s", "sprint_min": "min_s", "sprint_step": "step", "sprint_grid": "grid_json",
+                "track_lin_std": "track_lin_std", "track_ang_std": "track_ang_std", "base_sink": "base_sink",
+                "base_sink_margin_mm": "base_sink_margin_mm", "sprint_heading_share": "heading_share",
+                "sprint_heading_weight": "heading_weight", "sprint_heading_std": "heading_std",
+                "sprint_mirror_wz": "mirror_wz"}
+
+
+def sprint_options(a):
+    """The ``SprintOptions`` of a parsed command line, or None without ``--sprint-share``. A sprint flag without it
+    is an error (it would be ignored)."""
+    from mp4_rl.skills.walker.sprint import SprintOptions
+    given = {field: getattr(a, flag) for flag, field in SPRINT_FLAGS.items() if getattr(a, flag, None) is not None}
+    if not a.sprint_share:
+        if given:
+            flags = ", ".join("--" + f.replace("_", "-") for f, field in SPRINT_FLAGS.items() if field in given)
+            raise SystemExit(f"{flags}: the sprint's, needs --sprint-share")
+        return None
+    try:
+        sprint = SprintOptions(share=a.sprint_share, **{k: tuple(v) if isinstance(v, list) else v
+                                                        for k, v in given.items()})
+        sprint.grid()           # the cells (and a saved grid) are checked before the env is built
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"sprint: {e}")
+    return sprint
 
 
 def command_ranges(a) -> dict:
@@ -269,6 +342,7 @@ def walker_options(a, src_opts: dict, start_step: int):
         action_scale=tuple(src_opts["action_scale"]), history=int(src_opts.get("history", 0) or 0),
         **({"masses_json": a.masses_json} if a.masses_json else {}),
         terrain=a.terrain, rows=a.rows, terrain_seed=a.terrain_seed, max_init_level=a.max_init_level,
+        **({"tile": float(a.tile)} if getattr(a, "tile", None) else {}),
         narrow_risers=tuple(a.narrow_risers) if a.terrain == "narrow" else None, boxes_share=a.boxes_share,
         friction_range=tuple(a.friction), foot_softness=tuple(a.foot_softness), tilt_limit=a.tilt_limit,
         stair_exit=bool(a.stair_exit) and a.terrain == "narrow", clearance=a.clearance,
@@ -437,6 +511,38 @@ def built_env(env, opt) -> dict:
     return out
 
 
+def std_floor(runner, floor) -> dict | None:
+    """With ``--std-floor``: the actor's exploration noise (a standard deviation per servo, action units) raised to at
+    least ``floor``; returns the values before and after. None without it."""
+    if floor is None:
+        return None
+    import torch
+    if floor <= 0:
+        raise SystemExit("--std-floor > 0")
+    p = getattr(getattr(runner.alg.actor, "distribution", None), "std_param", None)
+    if p is None:
+        raise SystemExit("--std-floor: the actor's noise is not a plain standard deviation (std_type 'scalar')")
+    before = [round(float(x), 4) for x in p.detach().cpu()]
+    with torch.no_grad():
+        p.clamp_(min=float(floor))
+    return {"floor": float(floor), "before": before, "after": [round(float(x), 4) for x in p.detach().cpu()]}
+
+
+def save_sprint_grid(runner, env, log_dir: Path) -> None:
+    """Write the sprint grid (``sprint_grid.json``: weights, trials and successes per cell) whenever the runner saves
+    a checkpoint, so a later run can start from it (``--sprint-grid``)."""
+    grid = getattr(env.command_manager.get_term("twist"), "grid", None)
+    if grid is None:
+        return
+    save0 = runner.save
+
+    def save(*args, **kw):
+        grid.save(log_dir / "sprint_grid.json")
+        return save0(*args, **kw)
+
+    runner.save = save
+
+
 def save_extra(runner, log_dir: Path, iters: set) -> None:
     """Also save ``model_<it>.pt`` after the update of each iteration in ``iters`` (rsl_rl saves only every
     ``save_interval``): the runner's per-iteration log call is wrapped."""
@@ -452,20 +558,12 @@ def save_extra(runner, log_dir: Path, iters: set) -> None:
     runner.logger.log = log
 
 
-def main(argv=None):
-    a = build_parser().parse_args(argv)
-    import mp4_sim
-    import torch
-    from mjlab.envs import ManagerBasedRlEnv
-    from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+def build_env(a):
+    """The environment config of a parsed command line, and what built it (a namespace: resume, src, src_opts,
+    start, opt, sprint, env_cfg)."""
+    from types import SimpleNamespace
 
-    import mp4_rl
-    from mp4_rl.common.env import describe
     from mp4_rl.skills.walker.task import make_walker_env_cfg
-    print("mp4_rl", mp4_rl.__file__, "mp4_sim", mp4_sim.__version__, mp4_sim.__file__, flush=True)
-
-    guard = limits_guard(a)
-    print("limits contract", json.dumps(guard), flush=True)
     if a.resume:
         resume = Path(a.resume).resolve()
         src = json.loads((resume.parent / "config.json").read_text())
@@ -476,7 +574,28 @@ def main(argv=None):
         if a.anchor_push_mask is not None and not a.anchor:
             raise SystemExit("--anchor-push-mask needs an anchor")
     opt = walker_options(a, src_opts, start)
-    env_cfg = make_walker_env_cfg(opt)
+    sprint = sprint_options(a)
+    env_cfg = make_walker_env_cfg(opt, sprint)
+    return SimpleNamespace(resume=resume, src=src, src_opts=src_opts, start=start, opt=opt, sprint=sprint,
+                           env_cfg=env_cfg)
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    import mp4_sim
+    import torch
+    from mjlab.envs import ManagerBasedRlEnv
+    from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+
+    import mp4_rl
+    from mp4_rl.common.env import describe
+    print("mp4_rl", mp4_rl.__file__, "mp4_sim", mp4_sim.__version__, mp4_sim.__file__, flush=True)
+
+    guard = limits_guard(a)
+    print("limits contract", json.dumps(guard), flush=True)
+    b = build_env(a)
+    resume, src, src_opts, start, opt, sprint, env_cfg = (
+        b.resume, b.src, b.src_opts, b.start, b.opt, b.sprint, b.env_cfg)
     env_cfg.seed = a.seed
     log_dir = Path(a.out) / (f"{datetime.now():%Y%m%d_%H%M%S}_s{a.seed}" + (f"_{a.tag}" if a.tag else ""))
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -484,13 +603,14 @@ def main(argv=None):
     actor_width = 45 * max(opt.history, 1)
     alg = anchor_setup(a, log_dir, opt.action_scale, actor_width, src_opts["action_scale"])
     cfg = runner_cfg(a, alg)
-    env = ManagerBasedRlEnv(cfg=env_cfg, device="cuda:0")
-    runner = MjlabOnPolicyRunner(RslRlVecEnvWrapper(env, clip_actions=1.0), cfg, str(log_dir), "cuda:0")
+    env = ManagerBasedRlEnv(cfg=env_cfg, device=a.device)
+    runner = MjlabOnPolicyRunner(RslRlVecEnvWrapper(env, clip_actions=1.0), cfg, str(log_dir), a.device)
     if not np.allclose(src_opts["action_scale"], opt.action_scale):
         raise SystemExit("the parent's action scale differs (a resume keeps the action scale)")
     if resume is not None:
-        runner.load(str(resume), map_location="cuda:0",
+        runner.load(str(resume), map_location=a.device,
                     load_cfg={"actor": True, "critic": True, "optimizer": True, "iteration": True})
+    std = std_floor(runner, a.std_floor)
 
     env_rec = built_env(env, opt)
     env_rec["limits_contract"] = guard
@@ -502,6 +622,8 @@ def main(argv=None):
     mpath = built.masses_path(opt.masses_json, opt.robot)
     (log_dir / "config.json").write_text(json.dumps({
         "task": describe(opt), "walker_task": True, "runner": cfg,
+        **({"sprint": asdict(sprint)} if sprint is not None else {}),
+        **({"std_floor": std} if std is not None else {}),
         "algorithm_class": f"{type(runner.alg).__module__}.{type(runner.alg).__name__}", "noise": "measured",
         "resume": str(resume) if resume else None, "resume_sha256": sha256(resume) if resume else None,
         "resume_step": start, "fresh": resume is None, "init_std": cfg["actor"]["distribution_cfg"]["init_std"],
@@ -512,10 +634,11 @@ def main(argv=None):
         "masses_json": sim_paths.name(mpath), "masses_sha256": sha256(mpath), "masses": json.loads(mpath.read_text()),
         "built_env": env_rec, "critic_warmup": a.critic_warmup, "lr0": a.lr0,
         "repo_commit": ver["mp4_rl"]["commit"], "repo_dirty": ver["mp4_rl"]["dirty"], "versions": ver,
-        "argv": sys.argv},
+        "argv": sys.argv, "train_argv": list(argv) if argv is not None else sys.argv[1:]},
         indent=1, default=str))
     # the runner's iteration (the checkpoint's; the env step counter may run ahead of 24 x it after earlier resumes)
     save_extra(runner, log_dir, {int(runner.current_learning_iteration) + n for n in a.save_at})
+    save_sprint_grid(runner, env, log_dir)
     runner.learn(num_learning_iterations=a.iters, init_at_random_ep_len=True)
     print("RUN_DIR", log_dir)
     del torch
