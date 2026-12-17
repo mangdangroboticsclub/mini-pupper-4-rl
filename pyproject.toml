@@ -23,8 +23,9 @@ pi = [
 gpu = [
     "mp4-sim @ git+https://github.com/mangdangroboticsclub/mini_pupper_4_sim.git@v0.3.0",
     "mjlab",
-    "mujoco",
-    "mujoco-warp",
+    "mjviser==0.0.16",
+    "mujoco==3.7.0",
+    "mujoco-warp==3.7.0.1",
     "warp-lang",
     "rsl-rl-lib",
     "torch",
