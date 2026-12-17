@@ -33,6 +33,7 @@ from mp4_rl.paths import sha256
 
 OBS = 45                            # one frame of the actor's observation (common/policy.py)
 PREV_ACTION = (33, 45)              # the previous action in it, and in the critic's first 45 inputs
+CLOCK = 2                           # a gait schedule's clock (sin, cos), stacked after the previous action
 
 
 def scale12(values) -> np.ndarray:
@@ -59,14 +60,14 @@ def factors(ck: dict, k: np.ndarray, frames: int) -> tuple[dict, dict]:
             raise ValueError(f"the {name} has an observation normaliser: not supported")
     kt = torch.tensor(k, dtype=torch.float64)
     w0 = actor["mlp.0.weight"]
-    if w0.shape[1] != OBS * frames:
-        raise ValueError(f"the actor reads {w0.shape[1]} inputs, not {frames} frames of {OBS}")
+    if w0.shape[1] not in (OBS * frames, (OBS + CLOCK) * frames):
+        raise ValueError(f"the actor reads {w0.shape[1]} inputs, not {frames} frames of {OBS} (or {OBS + CLOCK} with a clock)")
     fa = {}
     col = torch.ones(w0.shape[1], dtype=torch.float64)
     if frames == 1:
         col[PREV_ACTION[0]:PREV_ACTION[1]] = 1.0 / kt
     else:           # stacked: each term's frames oldest to newest; the previous action is the last term
-        col[PREV_ACTION[0] * frames:] = (1.0 / kt).repeat(frames)
+        col[PREV_ACTION[0] * frames:PREV_ACTION[1] * frames] = (1.0 / kt).repeat(frames)   # a clock after it stays
     fa["mlp.0.weight"] = col[None, :].expand_as(w0)
     n = _last_layer(actor)
     if actor[f"mlp.{n}.weight"].shape[0] != 12:
@@ -152,7 +153,7 @@ def check(ck: dict, out: dict, old, new, frames: int, samples: int = 256, seed: 
     if frames == 1:
         xa2[:, PREV_ACTION[0]:PREV_ACTION[1]] *= k
     else:
-        xa2[:, PREV_ACTION[0] * frames:] *= k.repeat(frames)
+        xa2[:, PREV_ACTION[0] * frames:PREV_ACTION[1] * frames] *= k.repeat(frames)
     xc2[:, PREV_ACTION[0]:PREV_ACTION[1]] *= k
     t0 = _mlp(ck["actor_state_dict"], xa) * torch.tensor(old)
     t1 = _mlp(out["actor_state_dict"], xa2) * torch.tensor(new)

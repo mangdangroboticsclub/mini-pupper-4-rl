@@ -62,6 +62,11 @@ left within two seconds), ``--base-sink`` (the body lower than its stand) and ``
 The parent's action scale bounds the stride (0.5 rad on hip and knee: 60 mm at the stand's height);
 ``python -m mp4_rl.common.rescale`` gives the same parent a wider one. ``mp4_rl/skills/walker/recipes/*/sprint.sh``
 hold the command lines. ``--device cpu`` runs a few robots without a GPU, as a check.
+
+**A gait schedule** (``walker.schedule``, off unless ``--gait-schedule GAIT``): a clock input at ``--clock-hz`` and a
+reward for each foot's contact at its phase of the stride (a bound, a gallop), the walker's penalties on vertical speed
+and pitch rate and its air-time pay off; ``--reference FILE`` adds a reward for tracking a reference stride.
+``--scratch`` trains from scratch, ``--resume`` then only naming the template run whose options it takes.
 """
 from __future__ import annotations
 
@@ -152,6 +157,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "unless --limits (mp4_sim.envs.contact; default off)")
     ap.add_argument("--push-mps", type=float, nargs=2, metavar=("LO", "HI"))
     ap.add_argument("--push-interval", type=float, nargs=2, metavar=("A", "B"))
+    ap.add_argument("--push-min-cmd", type=float, metavar="V",
+                    help="m/s: no kick while the commanded speed is below V (robots told to stand; default 0: always)")
     ap.add_argument("--topple-mps", type=float, nargs=2, metavar=("LO", "HI"))
     ap.add_argument("--topple-interval", type=float, nargs=2, metavar=("A", "B"))
     ap.add_argument("--topple-start-iter", type=int, default=0, metavar="N",
@@ -170,7 +177,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-init-level", type=int, default=9)
     ap.add_argument("--stair-exit", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--foot-softness", type=float, nargs=2, default=(0.005, 0.02))
+    ap.add_argument("--chain-ms", type=float, nargs=2, metavar=("LO", "HI"),
+                    help="the sensing-to-command delay's range, ms, one draw per episode (default 8 19)")
     ap.add_argument("--friction", type=float, nargs=2, default=(0.4, 1.3))
+    ap.add_argument("--friction-redraw", type=float, nargs=2, metavar=("A", "B"),
+                    help="redraw each foot's own friction (in --friction) every U(A, B) s during an episode (default off)")
     ap.add_argument("--tilt-limit", type=float, default=1.0)
     ap.add_argument("--clearance", choices=("speed", "apex"), default="apex")
     ap.add_argument("--clearance-weight", type=float, default=-2.0)
@@ -181,10 +192,24 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--omni-promote-rel", type=float, default=0.8)
     ap.add_argument("--leg-contact", type=float, default=-0.5)
     ap.add_argument("--abduction", type=float, default=0.0)
+    ap.add_argument("--band-deg", type=float, nargs=12, metavar="DEG",
+                    help="the decoder's band about the stand, 12 values in servo order (default the walking band 20/60/60); "
+                         "export the policy with the same band")
+    ap.add_argument("--board-heading", action="store_true",
+                    help="the heading loop steers by the board's gyro estimate (the robot's), not the true heading")
+    ap.add_argument("--cal-random", type=float, default=0.0, metavar="DEG",
+                    help="each episode, each servo's calibrated zero off by U(-DEG, DEG) (a unit's calibration)")
     ap.add_argument("--heading-law", choices=("p", "pi"), default="pi")
     ap.add_argument("--heading-wz", type=float, default=0.4)
     # the commands
     ap.add_argument("--vx-max", type=float, default=0.12, help="the forward draw's top (stair columns keep it)")
+    ap.add_argument("--vx-min", type=float, default=0.0, help="the forward draw's floor")
+    ap.add_argument("--resample-s", type=float, nargs=2, metavar=("A", "B"),
+                    help="the commands are redrawn every U(A, B) s within an episode (default 5 10)")
+    ap.add_argument("--cmd-accel", type=float, default=0.0, metavar="A",
+                    help="m/s^2: a share (--cmd-accel-share) of the mid-episode forward command changes ramp at A")
+    ap.add_argument("--cmd-accel-share", type=float, default=0.0, metavar="P")
+    ap.add_argument("--action-rate", type=float, default=-0.02, help="the action-rate charge's weight (-0.02)")
     from mp4_rl.skills.walker.task import OMNI_MIXES
     ap.add_argument("--omni-mix", choices=sorted(OMNI_MIXES), default="default")
     ap.add_argument("--omni-shares", type=float, nargs=5, metavar=("F", "O", "S", "T", "W"),
@@ -205,6 +230,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the fast band of spins' |wz| (rad/s)")
     ap.add_argument("--yaw-zero-share", type=float, default=0.0, metavar="Q",
                     help="a share Q of the omni walks not held by the heading loop are commanded with wz = 0 exactly")
+    ap.add_argument("--drift-weight", type=float, default=0.0, metavar="W",
+                    help="weight of side_drift: the body's sideways speed averaged over --drift-tau s, (v / --drift-std)^2 "
+                         "capped at 4, on forward runs (negative: a cost)")
+    ap.add_argument("--xtrack-weight", type=float, default=0.0, metavar="W",
+                    help="weight of cross_track: the sideways distance from the held heading's line, (d / --xtrack-std)^2 "
+                         "capped at 4 (negative: a cost)")
+    ap.add_argument("--xtrack-std", type=float, default=0.1, metavar="M")
+    ap.add_argument("--drift-tau", type=float, default=1.0, metavar="S")
+    ap.add_argument("--drift-std", type=float, default=0.05, metavar="M_S")
     ap.add_argument("--yaw-hold-weight", type=float, default=0.0, metavar="W",
                     help="weight of yaw_hold: exp(-((w - wz_cmd) / --yaw-hold-std)^2) on walks with |wz_cmd| <= 0.05")
     ap.add_argument("--yaw-hold-std", type=float, default=0.10, metavar="RAD_S")
@@ -242,8 +276,166 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--sprint-mirror-wz", action="store_const", const=True,
                     help="sprint: a success also opens the mirrored turn's cell (left and right practised alike)")
     ap.add_argument("--tile", type=float, metavar="M", help="the terrain tile's side (default 1.6; flat: one tile)")
+    # a gait schedule (walker.schedule: a clock input and a contact schedule; off unless --gait-schedule)
+    ap.add_argument("--gait-schedule", metavar="GAIT", help="bound, gallop, pronk or trot (walker.schedule.GAITS)")
+    ap.add_argument("--clock-hz", type=float, metavar="F", help="the clock's (and the stride's) frequency (4.0)")
+    ap.add_argument("--duty", type=float, metavar="D", help="each foot's share of the stride on the ground (0.35)")
+    ap.add_argument("--duty-rear", type=float, metavar="D",
+                    help="the rear feet's own share in the footfall pay (default: --duty)")
+    ap.add_argument("--schedule-weight", type=float, metavar="W", help="the contact schedule's weight (3.0)")
+    ap.add_argument("--schedule-sigma", type=float, metavar="S",
+                    help="the schedule's edge smoothing, a share of the stride (0.07)")
+    ap.add_argument("--long-air-weight", type=float, metavar="W",
+                    help="charge each foot in the air longer than --long-air-s (0: off)")
+    ap.add_argument("--long-air-s", type=float, metavar="S", help="(0.25: a stride at 4 Hz)")
+    ap.add_argument("--stance-share-weight", type=float, metavar="W",
+                    help="< 0: charge each rear foot's share of time on the ground above --stance-share-rear")
+    ap.add_argument("--stance-share-rear", type=float, metavar="S", help="the rear feet's allowed share (0.32)")
+    ap.add_argument("--stance-share-tau", type=float, metavar="S", help="the share's averaging time constant (0.3 s)")
+    ap.add_argument("--balance-weight", type=float, metavar="W",
+                    help="charge uneven left / right loads within a pair, averaged over --balance-tau (0: off)")
+    ap.add_argument("--balance-tau", type=float, metavar="S", help="(1.0 s)")
+    ap.add_argument("--heading-weight", type=float, metavar="W",
+                    help="pay for holding the commanded heading, exp(-(error / --heading-std)^2) (0: off)")
+    ap.add_argument("--heading-std", type=float, metavar="RAD", help="(0.3)")
+    ap.add_argument("--reference", metavar="NPZ", help="reference strides to track (walker.schedule.REF_KEYS)")
+    ap.add_argument("--reference-weight", type=float, metavar="W", help="the reference's weight (2.0)")
+    ap.add_argument("--ref-std", type=float, metavar="RAD", help="the reference's joint tolerance, rad (0.25)")
+    ap.add_argument("--pitch-std", type=float, metavar="RAD", help="the reference's pitch tolerance, rad (0.15)")
+    ap.add_argument("--height-std", type=float, metavar="M",
+                    help="the reference's body-height tolerance, m (0: not paid; needs a reference with 'height')")
+    ap.add_argument("--reference-decay", type=float, nargs=2, metavar=("ROUNDS", "FLOOR"),
+                    help="the reference's weight falls linearly over ROUNDS training rounds to FLOOR of itself")
+    ap.add_argument("--touchdowns", type=float, nargs=4, metavar=("FR", "FL", "RR", "RL"),
+                    help="each foot's touchdown phase instead of the gait's (a gathered bound: 0 0 0.7 0.7)")
+    ap.add_argument("--rise-weight", type=float, metavar="W",
+                    help="pay the base's rise above take-off while all feet are up in a scheduled flight (0: off)")
+    ap.add_argument("--rise-cap", type=float, metavar="M", help="(0.03 m)")
+    ap.add_argument("--reach-weight", type=float, metavar="W",
+                    help="pay each stance's travel backwards under the hip, full at twice --reach-target (0: off)")
+    ap.add_argument("--reach-target", type=float, metavar="M", help="(0.03 m)")
+    ap.add_argument("--push-weight", type=float, metavar="W",
+                    help="pay each stance that sweeps through the hip, landing ahead and leaving behind (0: off)")
+    ap.add_argument("--push-floor", type=float, metavar="M",
+                    help="the least distance ahead and behind the hip the push asks for (0.01 m)")
+    ap.add_argument("--push-graded", type=float, metavar="M",
+                    help="grade the push's shares from M m on the wrong side of the hip, so a near miss earns some (0: off)")
+    ap.add_argument("--schedule-force-std", type=float, metavar="N",
+                    help="the force at which the schedule counts a foot as loaded, its scale (0.25 N)")
+    ap.add_argument("--footfall-balanced", action="store_true", default=None,
+                    help="the contact schedule weighs stance and flight equally (standing and flying each earn half)")
+    ap.add_argument("--residual-stride", metavar="PT",
+                    help="a stride network (walker.schedule.StrideNet) added to the policy's action before the clamp")
+    ap.add_argument("--roll-weight", type=float, metavar="W", help="pay a level body side to side (0: off)")
+    ap.add_argument("--stand-fade", type=float, nargs=2, metavar=("LO", "HI"),
+                    help="below a forward command HI the gait schedule's pays (and the reference) fade to standing's, "
+                         "all standing at or below LO (m/s)")
+    ap.add_argument("--stand-weight", type=float, metavar="W",
+                    help="with --stand-fade: pay standing still at the stand's share (0: off)")
+    ap.add_argument("--stand-still-weight", type=float, metavar="W",
+                    help="with --stand-fade: the joints' mean squared speed at the stand's share times W (negative: a cost)")
+    ap.add_argument("--stand-vel-std", type=float, metavar="RAD_S", help="the stand pay's joint speed tolerance (0.5)")
+    ap.add_argument("--stand-graded", action="store_true", default=None,
+                    help="the stand pay as the mean of its parts, each graded, instead of their product")
+    ap.add_argument("--roll-std", type=float, metavar="RAD", help="the level body pay's tolerance, rad (0.05)")
+    ap.add_argument("--ref-lag", type=float, metavar="S",
+                    help="the reference pay compares with the stride S of a stride earlier (the plant's lag; 0)")
+    ap.add_argument("--touchdown-weight", type=float, metavar="W",
+                    help="pay each touchdown by how close it lands to its scheduled phase (+ --touchdown-lag) (0: off)")
+    ap.add_argument("--touchdown-std", type=float, metavar="S", help="its tolerance, a share of the stride (0.06)")
+    ap.add_argument("--touchdown-lag", type=float, metavar="S", help="the plant's lag, a share of the stride (0.22)")
+    ap.add_argument("--tap-weight", type=float, metavar="W",
+                    help="charge each touchdown after less than --tap-max-air of a stride in the air (< 0; 0: off)")
+    ap.add_argument("--tap-max-air", type=float, metavar="S", help="a share of the stride (0.4)")
+    ap.add_argument("--tap-min-air", type=float, metavar="S",
+                    help="s: shorter air before a touchdown is contact chatter, not a tap (0)")
+    ap.add_argument("--schedule-lag", type=float, metavar="S",
+                    help="the footfall pay compares the feet with the schedule S of a stride earlier (the plant's lag; 0)")
+    ap.add_argument("--residual-scale", type=float, metavar="K",
+                    help="with --residual-stride: the policy's corrections to the hips and knees scaled by K (1)")
+    ap.add_argument("--residual-scale-abd", type=float, metavar="K",
+                    help="with --residual-stride: the policy's corrections to the abductions scaled by K (1)")
+    ap.add_argument("--residual-scale-knee-rear", type=float, metavar="K",
+                    help="with --residual-stride: the policy's rear-knee corrections scaled by K (default: --residual-scale)")
+    ap.add_argument("--start-on-stride", type=float, metavar="P",
+                    help="a share P of episodes start on the reference stride at the clock's phase (needs --reference)")
+    ap.add_argument("--filter-alpha", type=float, default=0.0, metavar="A",
+                    help="a first-order low-pass on the servo targets, target += A (previous - target) each step; the "
+                         "decoder's filter, exported as the policy's action_filter_alpha (0: none)")
+    ap.add_argument("--power-weight", type=float, metavar="W", help="charge the servos' mechanical power, W (0: off)")
+    ap.add_argument("--sweep-balance-weight", type=float, metavar="W",
+                    help="charge uneven left / right joint motion within a pair, averaged over --balance-tau (0: off)")
+    ap.add_argument("--style", nargs="+", metavar="NPZ", help="reference clips for a style reward (walker.style)")
+    ap.add_argument("--style-weight", type=float, metavar="W", help="the style reward's weight (0: off)")
+    ap.add_argument("--style-lr", type=float, metavar="LR", help="the discriminator's learning rate (1e-4)")
+    ap.add_argument("--style-gp", type=float, metavar="W", help="the discriminator's gradient penalty (5)")
+    ap.add_argument("--scratch", action="store_true",
+                    help="train from scratch: --resume only names the template run whose options it takes")
+    ap.add_argument("--logger", choices=("tensorboard", "wandb"), default="tensorboard",
+                    help="wandb: also log to Weights & Biases (the TensorBoard events are written either way); needs "
+                         "a W&B login and WANDB_MODE not 'disabled'")
+    ap.add_argument("--wandb-project", default="mp4-rl", help="the W&B project (with --logger wandb)")
+    ap.add_argument("--wandb-entity", help="the W&B entity (team or user; default: the login's own)")
     ap.add_argument("--device", default="cuda:0", help="cpu: a few robots without a GPU, as a check")
     return ap
+
+
+SCHEDULE_FLAGS = {"clock_hz": "clock_hz", "duty": "duty", "duty_rear": "duty_rear", "schedule_weight": "weight", "schedule_sigma": "sigma",
+                  "long_air_weight": "long_air_weight", "long_air_s": "long_air_s",
+                  "stance_share_weight": "stance_share_weight", "stance_share_rear": "stance_share_rear",
+                  "stance_share_tau": "stance_share_tau",
+                  "balance_weight": "balance_weight", "balance_tau": "balance_tau",
+                  "heading_weight": "heading_weight", "heading_std": "heading_std", "reference": "reference",
+                  "reference_weight": "reference_weight", "touchdowns": "touchdowns", "rise_weight": "rise_weight",
+                  "rise_cap": "rise_cap", "reach_weight": "reach_weight", "reach_target": "reach_target",
+                  "power_weight": "power_weight", "push_weight": "push_weight", "push_floor": "push_floor", "push_graded": "push_graded", "schedule_force_std": "force_std", "style": "style", "style_weight": "style_weight", "sweep_balance_weight": "sweep_balance_weight",
+                  "style_lr": "style_lr", "style_gp": "style_gp", "ref_std": "ref_std", "pitch_std": "pitch_std",
+                  "height_std": "height_std", "footfall_balanced": "footfall_balanced",
+                  "residual_stride": "residual_stride", "start_on_stride": "start_on_stride", "ref_lag": "ref_lag",
+                  "residual_scale": "residual_scale", "residual_scale_abd": "residual_scale_abd",
+                  "residual_scale_knee_rear": "residual_scale_knee_rear",
+                  "schedule_lag": "schedule_lag", "touchdown_weight": "touchdown_weight",
+                  "touchdown_std": "touchdown_std", "touchdown_lag": "touchdown_lag", "tap_weight": "tap_weight",
+                  "tap_max_air": "tap_max_air", "tap_min_air": "tap_min_air",
+                  "roll_weight": "roll_weight", "roll_std": "roll_std", "stand_fade": "stand_fade",
+                  "stand_weight": "stand_weight", "stand_vel_std": "stand_vel_std",
+                  "stand_graded": "stand_graded", "stand_still_weight": "stand_still_weight"}
+
+
+def clip_of(a):
+    """The runner's action clip: none with a stride fed forward (the servo action clamps the sum once, as the robot's
+    decoder clamps the merged network's output), else 1."""
+    return None if getattr(a, "residual_stride", None) else 1.0
+
+
+def schedule_options(a):
+    """The ``ScheduleOptions`` of a parsed command line, or None without ``--gait-schedule``."""
+    given = {field: getattr(a, flag) for flag, field in SCHEDULE_FLAGS.items() if getattr(a, flag, None) is not None}
+    if not getattr(a, "gait_schedule", None):
+        if given:
+            raise SystemExit(", ".join("--" + f.replace("_", "-") for f, fd in SCHEDULE_FLAGS.items() if fd in given)
+                             + ": the gait schedule's, needs --gait-schedule")
+        return None
+    if given.get("reference") and not Path(given["reference"]).is_file():
+        raise SystemExit(f"--reference {given['reference']}: no such file")
+    if given.get("reference"):
+        given["reference"] = str(Path(given["reference"]).resolve())
+    if getattr(a, "reference_decay", None) is not None:
+        if not given.get("reference"):
+            raise SystemExit("--reference-decay needs --reference")
+        given["reference_decay_iters"], given["reference_floor"] = int(a.reference_decay[0]), float(a.reference_decay[1])
+    if given.get("style"):
+        missing = [x for x in given["style"] if not Path(x).is_file()]
+        if missing:
+            raise SystemExit(f"--style: no such file {missing}")
+        given["style"] = tuple(str(Path(x).resolve()) for x in given["style"])
+    if "touchdowns" in given:
+        given["touchdowns"] = tuple(given["touchdowns"])
+    from mp4_rl.skills.walker.schedule import ScheduleOptions
+    try:
+        return ScheduleOptions(gait=a.gait_schedule, **given)
+    except ValueError as e:
+        raise SystemExit(f"--gait-schedule: {e}")
 
 
 SPRINT_FLAGS = {"sprint_vx": "vx", "sprint_wz": "wz", "sprint_bin": "bin", "sprint_init_vx": "init_vx",
@@ -344,24 +536,30 @@ def walker_options(a, src_opts: dict, start_step: int):
         terrain=a.terrain, rows=a.rows, terrain_seed=a.terrain_seed, max_init_level=a.max_init_level,
         **({"tile": float(a.tile)} if getattr(a, "tile", None) else {}),
         narrow_risers=tuple(a.narrow_risers) if a.terrain == "narrow" else None, boxes_share=a.boxes_share,
-        friction_range=tuple(a.friction), foot_softness=tuple(a.foot_softness), tilt_limit=a.tilt_limit,
+        friction_range=tuple(a.friction), foot_softness=tuple(a.foot_softness),
+        **({"chain_ms": tuple(a.chain_ms)} if a.chain_ms else {}),
+        friction_redraw=tuple(a.friction_redraw) if a.friction_redraw else None, tilt_limit=a.tilt_limit,
         stair_exit=bool(a.stair_exit) and a.terrain == "narrow", clearance=a.clearance,
         clearance_weight=a.clearance_weight, clearance_target=a.clearance_target, stumble=a.stumble,
         progress=a.progress, overspeed=a.overspeed, omni_promote_rel=a.omni_promote_rel, leg_contact=a.leg_contact,
-        abduction=a.abduction, heading="loop", heading_law=a.heading_law, heading_wz=a.heading_wz, vx_max=a.vx_max,
+        abduction=a.abduction, cal_random=a.cal_random, band_deg=None if a.band_deg is None else tuple(a.band_deg), board_heading=a.board_heading, heading="loop", heading_law=a.heading_law, heading_wz=a.heading_wz, vx_max=a.vx_max, vx_min=a.vx_min, action_rate=a.action_rate,
         omni_mix=a.omni_mix, omni_shares=tuple(a.omni_shares) if a.omni_shares else None,
         cmd_ramp_iters=a.cmd_ramp, cmd_ramp_start_step=start_step, **command_ranges(a),
         cmd_fast_share=a.cmd_fast_share, fast_speed=tuple(a.cmd_fast_speed), fast_wz=tuple(a.cmd_fast_wz),
-        yaw_zero_share=a.yaw_zero_share, yaw_hold_weight=a.yaw_hold_weight, yaw_hold_std=a.yaw_hold_std,
+        yaw_zero_share=a.yaw_zero_share, xtrack_weight=a.xtrack_weight, xtrack_std=a.xtrack_std, drift_weight=a.drift_weight, drift_tau=a.drift_tau, drift_std=a.drift_std, yaw_hold_weight=a.yaw_hold_weight, yaw_hold_std=a.yaw_hold_std,
+        cmd_accel=a.cmd_accel, cmd_accel_share=a.cmd_accel_share,
+        **({"resample_s": tuple(a.resample_s)} if a.resample_s else {}),
         spin_progress_weight=a.spin_progress_weight,
         push_range=tuple(a.push_mps) if a.push_mps else None,
         push_interval=tuple(a.push_interval) if a.push_mps else None,
+        push_min_cmd=a.push_min_cmd if a.push_min_cmd is not None else 0.0,
         topple_range=tuple(a.topple_mps) if a.topple_mps else None,
         topple_interval=tuple(a.topple_interval) if a.topple_mps else None,
         topple_start_step=start_step + STEPS_PER_ITER * a.topple_start_iter,
         push_fall_grace=a.push_fall_grace if a.push_fall_grace is not None else (2.0 if kicks else 0.0),
         push_obs=a.anchor_push_mask is not None,
         limits=a.limits, stand_offset_abd_deg=a.stand_offset_abd, attachment=attachment_of(a),
+        filter_alpha=float(getattr(a, "filter_alpha", 0.0) or 0.0),
         com_height_mm=tuple(a.com_height_mm) if getattr(a, "com_height_mm", None) else None,
         **servo_choice.options_from_args(a),
         **eval_legs({}, **legs_flags(a), leg_leg_contacts=bool(getattr(a, "leg_leg_contacts", False))))
@@ -381,11 +579,29 @@ def limits_guard(a) -> dict | None:
         raise SystemExit(f"{e} (--allow-limits-contract-mismatch)")
 
 
+def wandb_setup(a) -> None:
+    """With ``--logger wandb``: the entity for rsl_rl (it reads ``WANDB_USERNAME``), and rsl_rl 5.0.1's
+    ``wandb.Settings(start_method=...)``, which newer wandb rejects, made harmless."""
+    if a.logger != "wandb":
+        return
+    import os
+
+    import wandb
+    if a.wandb_entity:
+        os.environ["WANDB_USERNAME"] = a.wandb_entity
+    settings = wandb.Settings
+    if not getattr(settings, "_drops_start_method", False):
+        def compat(*args, start_method=None, **kwargs):
+            return settings(*args, **kwargs)
+        compat._drops_start_method = True
+        wandb.Settings = compat
+
+
 def runner_cfg(a, alg_extra: dict) -> dict:
     from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
     cfg = asdict(RslRlOnPolicyRunnerCfg(
         seed=a.seed, num_steps_per_env=STEPS_PER_ITER, max_iterations=a.iters, save_interval=50,
-        experiment_name="walker", logger="tensorboard", clip_actions=1.0,
+        experiment_name="walker", logger=a.logger, wandb_project=a.wandb_project, clip_actions=clip_of(a),
         obs_groups={"actor": ("actor",), "critic": ("critic",)},
         actor=RslRlModelCfg(hidden_dims=(128, 128, 64), activation="elu", obs_normalization=False,
                             distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.5,
@@ -559,8 +775,8 @@ def save_extra(runner, log_dir: Path, iters: set) -> None:
 
 
 def build_env(a):
-    """The environment config of a parsed command line, and what built it (a namespace: resume, src, src_opts,
-    start, opt, sprint, env_cfg)."""
+    """The environment config of a parsed command line, and what built it (a namespace: schedule, resume, src,
+    src_opts, start, opt, sprint, scratch, env_cfg); ``run_env`` rebuilds a run's env from its argv with it."""
     from types import SimpleNamespace
 
     from mp4_rl.skills.walker.task import make_walker_env_cfg
@@ -568,16 +784,45 @@ def build_env(a):
         resume = Path(a.resume).resolve()
         src = json.loads((resume.parent / "config.json").read_text())
         src_opts = src["task"]["options"]
-        start = resume_step(resume)
+        scratch = bool(getattr(a, "scratch", False))       # the template run's options, not its weights
+        start = 0 if scratch else resume_step(resume)
     else:                       # --fresh
-        resume, src, src_opts, start = None, {}, fresh_options(a), 0
+        resume, src, src_opts, start, scratch = None, {}, fresh_options(a), 0, False
         if a.anchor_push_mask is not None and not a.anchor:
             raise SystemExit("--anchor-push-mask needs an anchor")
     opt = walker_options(a, src_opts, start)
     sprint = sprint_options(a)
     env_cfg = make_walker_env_cfg(opt, sprint)
-    return SimpleNamespace(resume=resume, src=src, src_opts=src_opts, start=start, opt=opt, sprint=sprint,
-                           env_cfg=env_cfg)
+    schedule = schedule_options(a)
+    if schedule is not None:
+        from mp4_rl.skills.walker import schedule as gait_schedule
+        gait_schedule.install(env_cfg, schedule, steps_per_iter=STEPS_PER_ITER)
+    return SimpleNamespace(schedule=schedule, resume=resume, src=src, src_opts=src_opts, start=start, opt=opt, sprint=sprint,
+                           scratch=scratch, env_cfg=env_cfg)
+
+
+def run_env(ckpt: Path, envs: int, device: str, seed: int):
+    """A training run's environment, rebuilt from its ``config.json``'s argv (``build_env``), its sprint curriculum's
+    grid loaded if saved beside the checkpoint. Returns (``build_env``'s namespace, the run's config)."""
+    cfg = json.loads((ckpt.parent / "config.json").read_text())
+    if "train_argv" not in cfg:
+        raise SystemExit(f"{ckpt.parent}/config.json: no train_argv (a run from before it was recorded)")
+    argv = list(cfg["train_argv"])
+
+    def setv(flag, *vals):
+        nonlocal argv
+        if flag in argv:
+            i = argv.index(flag)
+            argv = argv[:i] + [flag, *vals] + argv[i + 1 + len(vals):]
+        else:
+            argv += [flag, *vals]
+    setv("--envs", str(envs))
+    setv("--device", device)
+    setv("--seed", str(seed))
+    grid = ckpt.parent / "sprint_grid.json"
+    if grid.is_file():
+        setv("--sprint-grid", str(grid))
+    return build_env(build_parser().parse_args(argv)), cfg
 
 
 def main(argv=None):
@@ -594,8 +839,8 @@ def main(argv=None):
     guard = limits_guard(a)
     print("limits contract", json.dumps(guard), flush=True)
     b = build_env(a)
-    resume, src, src_opts, start, opt, sprint, env_cfg = (
-        b.resume, b.src, b.src_opts, b.start, b.opt, b.sprint, b.env_cfg)
+    resume, src, src_opts, start, opt, sprint, scratch, env_cfg = (
+        b.resume, b.src, b.src_opts, b.start, b.opt, b.sprint, b.scratch, b.env_cfg)
     env_cfg.seed = a.seed
     log_dir = Path(a.out) / (f"{datetime.now():%Y%m%d_%H%M%S}_s{a.seed}" + (f"_{a.tag}" if a.tag else ""))
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -603,11 +848,14 @@ def main(argv=None):
     actor_width = 45 * max(opt.history, 1)
     alg = anchor_setup(a, log_dir, opt.action_scale, actor_width, src_opts["action_scale"])
     cfg = runner_cfg(a, alg)
+    wandb_setup(a)
     env = ManagerBasedRlEnv(cfg=env_cfg, device=a.device)
-    runner = MjlabOnPolicyRunner(RslRlVecEnvWrapper(env, clip_actions=1.0), cfg, str(log_dir), a.device)
+    runner = MjlabOnPolicyRunner(RslRlVecEnvWrapper(env, clip_actions=clip_of(a)), cfg, str(log_dir), a.device)
     if not np.allclose(src_opts["action_scale"], opt.action_scale):
         raise SystemExit("the parent's action scale differs (a resume keeps the action scale)")
-    if resume is not None:
+    if scratch:                                          # a template's weights are not loaded
+        print(f"from scratch (template options: {resume.parent})", flush=True)
+    elif resume is not None:
         runner.load(str(resume), map_location=a.device,
                     load_cfg={"actor": True, "critic": True, "optimizer": True, "iteration": True})
     std = std_floor(runner, a.std_floor)
@@ -624,6 +872,7 @@ def main(argv=None):
         "task": describe(opt), "walker_task": True, "runner": cfg,
         **({"sprint": asdict(sprint)} if sprint is not None else {}),
         **({"std_floor": std} if std is not None else {}),
+        **({"gait_schedule": b.schedule.record()} if b.schedule is not None else {}),
         "algorithm_class": f"{type(runner.alg).__module__}.{type(runner.alg).__name__}", "noise": "measured",
         "resume": str(resume) if resume else None, "resume_sha256": sha256(resume) if resume else None,
         "resume_step": start, "fresh": resume is None, "init_std": cfg["actor"]["distribution_cfg"]["init_std"],

@@ -81,9 +81,8 @@ from mp4_rl.common.policy import (
     TRACK_DD,
     ActionDecoder,
     Contract,
-    HistoryStacker,
+    PolicyInput,
     has_heading_obs,
-    obs_size,
     policy_band_deg,
     policy_bounds,
     policy_filter_alpha,
@@ -217,17 +216,10 @@ def reading_near_end(pos_dd) -> np.ndarray:
 
 
 def policy_act(pol: NumpyPolicy):
-    """``act(obs, k)``: the policy on its observation, stacked with its meta's history (cleared at k 0)."""
-    hist = int(pol.meta.get("history", 0) or 0)
-    if not hist:
-        return lambda obs, k: pol(obs)
-    stack = HistoryStacker(hist)
-
-    def act(obs, k):
-        if k == 0:
-            stack.reset()
-        return pol(stack(obs))
-    return act
+    """``act(obs, k)``: the policy on its observation, with its meta's clock (``policy_clock_hz``: from the mode's start,
+    no phase offset, as the firmware's) and stacked with its meta's history (cleared at k 0): ``PolicyInput``."""
+    inp = PolicyInput(pol.meta)
+    return lambda obs, k: pol(inp(obs, k))
 
 
 def policy_decoder(pol: NumpyPolicy, contract: Contract) -> ActionDecoder:
@@ -686,10 +678,13 @@ class Runner:
 
 # ---------------------------------------------------------------------------------------------------- commands
 def layout_refusal(pol: NumpyPolicy) -> str | None:
-    """Why the runner cannot feed this policy, or None: it observes more than the standard terms."""
+    """Why the runner cannot feed this policy, or None: it observes more than the standard terms (and a clock)."""
     if has_heading_obs(pol.meta):
         return "this policy observes the heading error: the runner does not feed that input"
-    want = obs_size() * max(int(pol.meta.get("history", 0) or 0), 1)
+    try:
+        want = PolicyInput(pol.meta).size
+    except ValueError as exc:
+        return f"its observation layout: {exc}"
     have = int(pol.layers[0][0].shape[1])
     return None if have == want else f"the policy has {have} inputs, its meta says {want}"
 

@@ -94,12 +94,17 @@ class WalkerOptions(TerrainOptions):
     narrow_risers: tuple | None = None      # the narrow flights' nominal riser range (m); None = (0.010, 0.035)
     boxes_share: float | None = None        # the box obstacles' share (narrow mix); None = the mix's own
     vx_max: float = 0.15                    # the forward draw's top (stair columns keep it; omni columns ramp it)
+    vx_min: float = 0.0                     # the forward draw's floor
+    action_rate: float = -0.02              # weight of the charge on the change of the policy's action per step
+    filter_alpha: float = 0.0               # > 0: a first-order low-pass on the servo targets (the decoder's; exported
+                                            # as the policy's action_filter_alpha, which the robot's firmware applies)
     wz_max: float = 0.6                     # the forward draw's yaw rate, U(+- this), on non-heading envs
     rel_standing: float = 0.1
     resample_s: tuple = (5.0, 10.0)
     push_mps: float = 0.05                  # mjlab's push (box +- this, every 3-6 s): only when no PushKick tier
     push_range: tuple | None = None         # PushKick tier 1: |dv| U(lo, hi) m/s, uniform horizontal direction
     push_interval: tuple | None = None      # tier 1: s between kicks, U(A, B), restarted at each reset
+    push_min_cmd: float = 0.0               # m/s: no kick while the commanded speed is below this (a robot told to stand)
     topple_range: tuple | None = None       # PushKick tier 2
     topple_interval: tuple | None = None
     topple_start_step: int = 0              # env step from which tier 2 kicks (before: its timers redraw, no kick)
@@ -122,7 +127,10 @@ class WalkerOptions(TerrainOptions):
     clearance_weight: float = -4.0
     clearance_target: float = 0.025
     foot_softness: tuple | None = None      # the feet's solref timeconst drawn per env (s)
+    friction_redraw: tuple | None = None    # s between redraws of each foot's own friction, U(A, B), in friction_range
     abduction: float = 0.0                  # weight per second of the abductions' squared distance from the stand
+    cal_random: float = 0.0                 # deg: each episode, each servo's calibrated zero off by U(-x, x)
+    board_heading: bool = False             # the heading loop on the board's gyro estimate (as the robot's)
     leg_contact: float = -0.5
     stair_exit: bool = False
     omni_mix: str | None = None             # a key of OMNI_MIXES (None: forward commands only)
@@ -140,7 +148,14 @@ class WalkerOptions(TerrainOptions):
                                             # the range in force)
     fast_wz: tuple = (1.5, 2.0)             # rad/s: a fast spin's |wz|, U(band) (capped at the range in force)
     yaw_zero_share: float = 0.0             # a share of the non-held omni walks commanded with wz = 0 exactly
+    cmd_accel: float = 0.0                  # m/s^2: mid-episode forward command changes ramp at this rate ...
+    cmd_accel_share: float = 0.0            # ... for this share of them (the rest step)
     yaw_hold_weight: float = 0.0            # weight per second of yaw_hold (tight yaw-rate tracking on straight walks)
+    drift_weight: float = 0.0               # weight per second of side_drift (the body's averaged sideways speed)
+    drift_tau: float = 1.0                  # s: side_drift's averaging time
+    drift_std: float = 0.05                 # m/s: side_drift's scale
+    xtrack_weight: float = 0.0              # weight per second of cross_track (the sideways distance from the held line)
+    xtrack_std: float = 0.1                 # m
     yaw_hold_std: float = 0.10              # rad/s: yaw_hold's kernel width
     spin_progress_weight: float = 0.0       # weight per second of spin_progress (partial yaw tracking pays, linear)
     yaw_sign_stats: bool = True             # log the yaw tracking per sign of the commanded turn (YawSignStats)
@@ -182,6 +197,45 @@ def lerp(r: tuple, f: float) -> float:
     return float(r[0]) + f * (float(r[1]) - float(r[0]))
 
 
+class BoardHeading:
+    """The robot board's heading estimate for every env (``policy_core.c`` pol_heading_push): every 5 ms the means of the
+    IMU's gyro and accelerometer over the last 5 physics steps; gravity's direction low-passed with a 1 s time constant;
+    the heading the gyro's rate about that "up" integrated. Ticked every physics step by the servo action."""
+
+    def __init__(self, env, frame_s: float = 0.005, tau_g_s: float = 1.0):
+        from mp4_rl.common import mdp as cmdp
+        self._env, self._mdp = env, cmdp
+        n, dev = env.num_envs, env.device
+        self.every = max(1, int(round(frame_s / env.physics_dt)))
+        self.dt, self.alpha = self.every * env.physics_dt, self.every * env.physics_dt / tau_g_s
+        self.acc = torch.zeros(n, 3, device=dev)
+        self.gyr = torch.zeros(n, 3, device=dev)
+        self.g_lp = torch.zeros(n, 3, device=dev)
+        self.primed = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.psi = torch.zeros(n, device=dev)
+        self.k = 0
+
+    def reset(self, env_ids):
+        self.psi[env_ids] = 0.0
+        self.primed[env_ids] = False
+
+    def tick(self):
+        self.acc += self._mdp._sensor(self._env, "robot/imu_lin_acc")
+        self.gyr += self._mdp._sensor(self._env, "robot/imu_ang_vel")
+        self.k += 1
+        if self.k < self.every:
+            return
+        fa, fg = self.acc / self.k, self.gyr / self.k
+        self.acc.zero_()
+        self.gyr.zero_()
+        self.k = 0
+        g = -fa / fa.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        self.g_lp = torch.where(self.primed[:, None], self.g_lp + self.alpha * (g - self.g_lp), g)
+        self.primed[:] = True
+        up = -self.g_lp / self.g_lp.norm(dim=-1, keepdim=True).clamp(min=1e-9)
+        self.psi += (fg * up).sum(-1) * self.dt
+
+
 class RelativeHeadingCommand(UniformVelocityCommand):
     """mjlab's heading command with each new target drawn relative to the current heading, applied at the next update.
     ``heading_law`` "pi": the heading envs' wz from the robot's PI loop. On ``narrow_cols`` every env is a heading env
@@ -205,7 +259,10 @@ class RelativeHeadingCommand(UniformVelocityCommand):
         self._offset = torch.zeros(self.num_envs, device=self.device)
         self._pending = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._integ = torch.zeros(self.num_envs, device=self.device)
+        self.xtrack = torch.zeros(self.num_envs, device=self.device)
         self._fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        self.vx_target = torch.zeros(self.num_envs, device=self.device)
+        self._ramping = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.fast_stats = {"fast_frac": 0.0, "yaw_zero_frac": 0.0}    # the last resample's (omni columns' walks/spins)
         self.grid = None
         if cfg.sprint is not None:
@@ -235,9 +292,19 @@ class RelativeHeadingCommand(UniformVelocityCommand):
             return torch.zeros(len(env_ids), dtype=torch.bool, device=self.device)
         return torch.isin(t.terrain_types[env_ids], torch.tensor(cols, device=self.device))
 
+    def board(self):
+        """The board's heading estimate (rad, per env), created and hooked to the servo action on first use."""
+        if getattr(self, "_board", None) is None:
+            self._board = BoardHeading(self._env)
+            self._env.action_manager.get_term("servo").substep_hooks.append(self._board.tick)
+            self.est_target = torch.zeros(self.num_envs, device=self.device)
+        return self._board
+
     def reset(self, env_ids=None):
         ids = slice(None) if env_ids is None else env_ids
         self._fresh[ids] = True
+        if self.cfg.board_heading:
+            self.board().reset(ids)
         if self.cfg.omni_mix is not None:
             self._env.walker_omni_ep[ids] = False
         return super().reset(env_ids)
@@ -245,6 +312,31 @@ class RelativeHeadingCommand(UniformVelocityCommand):
     def _resample_command(self, env_ids):
         if self.grid is not None:
             self._sprint_judge(env_ids)
+        keep_vx = self.vel_command_b[env_ids, 0].clone()
+        start = self._fresh[env_ids].clone()
+        self._resample_draw(env_ids)
+        self.vx_target[env_ids] = self.vel_command_b[env_ids, 0]
+        self._ramping[env_ids] = False
+        if self.cfg.accel > 0.0 and self.cfg.accel_share > 0.0:
+            # a share of the mid-episode changes ramp from the command in force (at an episode's start: the new one)
+            ramp = ~start & (torch.rand(len(env_ids), device=self.device) < self.cfg.accel_share)
+            self.vel_command_b[env_ids, 0] = torch.where(ramp, keep_vx, self.vel_command_b[env_ids, 0])
+            self.vel_command_w[env_ids, 0] = self.vel_command_b[env_ids, 0]
+            self._ramping[env_ids] = ramp
+        self._fresh[env_ids] = False
+
+    def _ramp(self):
+        """The ramping robots' forward command toward its target at ``accel``; only a ramp a resample started (a
+        command set from outside, as an evaluation pins it, is left alone)."""
+        if self.cfg.accel > 0.0 and bool(self._ramping.any()):
+            r = self._ramping
+            d = (self.vx_target - self.vel_command_b[:, 0]).clamp(-self.cfg.accel * self._env.step_dt,
+                                                                   self.cfg.accel * self._env.step_dt)
+            self.vel_command_b[:, 0] = torch.where(r, self.vel_command_b[:, 0] + d, self.vel_command_b[:, 0])
+            self.vel_command_w[:, 0] = self.vel_command_b[:, 0]
+            self._ramping &= (self.vx_target - self.vel_command_b[:, 0]).abs() > 1e-6
+
+    def _resample_draw(self, env_ids):
         keep = self.heading_target[env_ids].clone()
         keep_i = self._integ[env_ids].clone()
         super()._resample_command(env_ids)
@@ -402,25 +494,42 @@ class RelativeHeadingCommand(UniformVelocityCommand):
             from mjlab.utils.lab_api.math import wrap_to_pi
             ids = self._pending.nonzero(as_tuple=False).flatten()
             self.heading_target[ids] = wrap_to_pi(self.robot.data.heading_w[ids] + self._offset[ids])
+            self.xtrack[ids] = 0.0
+            if self.cfg.board_heading:
+                self.est_target[ids] = self.board().psi[ids] + self._offset[ids]
             self._pending[ids] = False
+        if self.cfg.heading_command:
+            # the sideways distance (m, + = left) travelled from the line of the heading held, counted from when the
+            # heading came within 0.1 rad of its target (a turn to a new target is not a drift)
+            v = self.robot.data.root_link_lin_vel_w[:, :2]
+            d = self.heading_target - self.robot.data.heading_w
+            turning = torch.atan2(torch.sin(d), torch.cos(d)).abs() > 0.1
+            side = (-torch.sin(self.heading_target) * v[:, 0] + torch.cos(self.heading_target) * v[:, 1]) * self._env.step_dt
+            self.xtrack = torch.where(turning & (self.xtrack.abs() < 1e-9), self.xtrack, self.xtrack + side)
         if self.cfg.heading_command and self.cfg.heading_law == "pi":
             from mjlab.utils.lab_api.math import wrap_to_pi
 
             from mp4_rl.common.heading import pi_step
-            err = wrap_to_pi(self.heading_target - self.robot.data.heading_w)
+            if self.cfg.board_heading:     # steered by the board's estimate, as on the robot (the pays: the true heading)
+                err = wrap_to_pi(self.est_target - self.board().psi)
+            else:
+                err = wrap_to_pi(self.heading_target - self.robot.data.heading_w)
             wz, integ = pi_step(err, self._integ, self._env.step_dt, wz_max=self.cfg.heading_wz)
             h = self.is_heading_env
             self._integ = torch.where(h, integ, self._integ)
             super()._update_command()
             self.heading_error = err
             self.vel_command_b[:, 2] = torch.where(h & ~self.is_standing_env, wz, self.vel_command_b[:, 2])
+            self._ramp()
             return
         super()._update_command()
+        self._ramp()
 
 
 @dataclass(kw_only=True)
 class RelativeHeadingCommandCfg(UniformVelocityCommandCfg):
     heading_law: str = "p"
+    board_heading: bool = False     # the PI loop on the board's heading estimate (BoardHeading), not the true heading
     heading_wz: float = 0.4
     narrow_cols: tuple = ()
     narrow_vx: tuple = (0.06, 0.12)
@@ -437,6 +546,8 @@ class RelativeHeadingCommandCfg(UniformVelocityCommandCfg):
     fast_speed: tuple = (0.15, 0.20)
     fast_wz: tuple = (1.5, 2.0)
     yaw_zero_share: float = 0.0
+    accel: float = 0.0              # m/s^2: > 0, a share ``accel_share`` of the mid-episode resamples move the forward
+    accel_share: float = 0.0        # command to its new value at this rate (a stick), the rest step to it
     sprint: SprintOptions | None = None
 
     def build(self, env):
@@ -573,6 +684,37 @@ class PathTracker(ManagerTermBase):
         env.walker_path += vx * env.step_dt
         env.walker_cmd_path += (torch.where(c >= OMNI_MIN_CMD, c, torch.zeros_like(c)) if omni else c) * env.step_dt
         return torch.zeros_like(vx)
+
+
+class SideDrift(ManagerTermBase):
+    """The body's sideways speed (body frame) averaged over about ``tau`` seconds, squared over ``std``^2 and capped at
+    4, on forward runs without a sideways command (|vx_cmd| > 0.2 m/s, |vy_cmd| < 0.02): a crab the stride's own
+    sideways swing averages out of. 0 elsewhere."""
+
+    def __init__(self, cfg, env):
+        super().__init__(env)
+        self.ema = torch.zeros(env.num_envs, device=env.device)
+
+    def reset(self, env_ids=None):
+        self.ema[slice(None) if env_ids is None else env_ids] = 0.0
+
+    def __call__(self, env, tau: float = 1.0, std: float = 0.05, command_name: str = "twist"):
+        cmd = env.command_manager.get_command(command_name)
+        vy = env.scene["robot"].data.root_link_lin_vel_b[:, 1]
+        k = min(1.0, env.step_dt / tau)
+        self.ema += k * (vy - self.ema)
+        on = (cmd[:, 0].abs() > 0.2) & (cmd[:, 1].abs() < 0.02)
+        return ((self.ema / std) ** 2).clamp(max=4.0) * on.float()
+
+
+def cross_track(env, std: float = 0.1, command_name: str = "twist"):
+    """The sideways distance from the line of the heading held (``RelativeHeadingCommand.xtrack``), (d / std)^2 capped at
+    4, on heading-held forward runs (|vx_cmd| > 0.2 m/s); 0 elsewhere. A position: a slow crab adds up where a speed
+    kernel hardly sees it."""
+    t = env.command_manager.get_term(command_name)
+    cmd = env.command_manager.get_command(command_name)
+    on = t.is_heading_env & (cmd[:, 0].abs() > 0.2)
+    return ((t.xtrack / std) ** 2).clamp(max=4.0) * on.float()
 
 
 def push_grace(env, env_ids, fell, up, down, grace_s: float):
@@ -982,7 +1124,7 @@ class PushKick(ManagerTermBase):
         self.pushed[ids] = False
 
     def __call__(self, env, env_ids, tiers, asset_cfg, grace_s: float = 2.0, block_steps: int = 24,
-                 start_steps: tuple | None = None) -> None:
+                 start_steps: tuple | None = None, min_cmd: float = 0.0) -> None:
         self._roll(env)
         dt = env.step_dt
         live = env.episode_length_buf > 0
@@ -993,6 +1135,13 @@ class PushKick(ManagerTermBase):
         hit = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         for k, (lo, hi, a, b) in enumerate(self._tiers):
             due = live & (self.time_left[k] <= 0)
+            if min_cmd > 0.0:                                       # a robot told to stand is not kicked: redraw
+                cmd = env.command_manager.get_command("twist")
+                calm = due & (cmd[:, :2].norm(dim=-1) < min_cmd)
+                n_calm = int(calm.sum())
+                if n_calm:
+                    self.time_left[k, calm] = torch.empty(n_calm, device=env.device).uniform_(a, b)
+                    due = due & ~calm
             m = int(due.sum())
             if not m:
                 continue
@@ -1069,6 +1218,23 @@ def sub_terrains(opt: WalkerOptions) -> dict:
     raise ValueError(f"unknown walker terrain {opt.terrain!r}")
 
 
+
+def calibration_error(env, env_ids, deg: float):
+    """Each servo's calibrated zero off by a constant drawn in +-``deg`` for the episode, as a unit's calibration: the
+    servo holds and reports its angles about the shifted stand (the policy's frame), so the body stands where the
+    errors put it. Needs a policy without the abduction stand offset."""
+    term = env.action_manager.get_term("servo")
+    assert not term._shifted, "calibration errors need a policy without the abduction stand offset"
+    n = env.num_envs
+    if term.stand.dim() == 1:
+        term.cal_base = term.stand.clone()
+        term.stand = term.stand.expand(n, 12).clone()
+        term.tc.stand = term.stand
+    ids = torch.arange(n, device=env.device) if env_ids is None else env_ids
+    d = (torch.rand(len(ids), 12, device=env.device) * 2 - 1) * math.radians(deg)
+    term.stand[ids] = term.cal_base + d
+
+
 def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions | None = None):
     opt = opt or WalkerOptions()
     if sprint is not None and opt.omni_mix is None:
@@ -1082,6 +1248,10 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions 
     cfg, sc = env_and_scene(opt, sub_terrains=subs, rows=rows, sensors=SENSORS, attachment=opt.attachment)
     half_x, half_y = sc.half_x, sc.half_y
     fc = foot_r(opt)
+    if opt.filter_alpha:
+        if not 0.0 < opt.filter_alpha < 1.0:
+            raise ValueError("filter_alpha: in [0, 1)")
+        cfg.actions["servo"].filter_alpha = float(opt.filter_alpha)
 
     foot_height = next(s for s in cfg.scene.sensors if s.name == "foot_height")
     if opt.clearance == "apex":
@@ -1121,16 +1291,16 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions 
         raise ValueError("narrow flights need stair_exit")
     fwd = tuple(opt.fwd_vx_range) if opt.fwd_vx_range is not None else (opt.vx_max, opt.vx_max)
     cfg.commands = {"twist": RelativeHeadingCommandCfg(
-        heading_law=opt.heading_law, heading_wz=opt.heading_wz, narrow_cols=narrow_cols,
+        heading_law=opt.heading_law, heading_wz=opt.heading_wz, board_heading=opt.board_heading, narrow_cols=narrow_cols,
         omni_mix=shares, omni_cols=omni_columns(subs) if shares else (),
         fwd_vx=fwd, omni_speed_max=tuple(opt.omni_speed_max), omni_wz=tuple(opt.omni_wz),
         spin_wz_max=tuple(opt.spin_wz_max), turn_wz_max=tuple(opt.turn_wz_max), ramp_iters=int(opt.cmd_ramp_iters),
         ramp_start_step=int(opt.cmd_ramp_start_step), fast_share=float(opt.cmd_fast_share),
         fast_speed=tuple(opt.fast_speed), fast_wz=tuple(opt.fast_wz), yaw_zero_share=float(opt.yaw_zero_share),
-        sprint=sprint, entity_name="robot", resampling_time_range=tuple(opt.resample_s), heading_command=True,
+        accel=float(opt.cmd_accel), accel_share=float(opt.cmd_accel_share), sprint=sprint, entity_name="robot", resampling_time_range=tuple(opt.resample_s), heading_command=True,
         heading_control_stiffness=opt.heading_kp, rel_standing_envs=opt.rel_standing, rel_heading_envs=opt.rel_heading,
         debug_vis=False,
-        ranges=UniformVelocityCommandCfg.Ranges(lin_vel_x=(0.0, opt.vx_max), lin_vel_y=(0.0, 0.0),
+        ranges=UniformVelocityCommandCfg.Ranges(lin_vel_x=(opt.vx_min, opt.vx_max), lin_vel_y=(0.0, 0.0),
                                                 ang_vel_z=(-opt.wz_max, opt.wz_max),
                                                 heading=(-opt.heading_turn, opt.heading_turn)))}
 
@@ -1145,6 +1315,14 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions 
                                                         "velocity_range": {}})
     tiers = push_tiers(opt)
     if opt.randomise:
+        if opt.friction_redraw is not None:
+            cfg.events["foot_friction_redraw"] = EventTermCfg(
+                func=envs_mdp.dr.geom_friction, mode="interval", interval_range_s=tuple(opt.friction_redraw),
+                params={"asset_cfg": SceneEntityCfg("robot", geom_names=FOOT_GEOMS), "operation": "abs",
+                        "axes": [0], "ranges": tuple(opt.friction_range), "shared_random": False})
+        if opt.cal_random:
+            cfg.events["cal_random"] = EventTermCfg(func=calibration_error, mode="reset",
+                                                    params={"deg": float(opt.cal_random)})
         if opt.foot_softness is not None:
             cfg.events["foot_softness"] = EventTermCfg(
                 func=foot_softness, mode="startup",
@@ -1153,7 +1331,7 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions 
         if tiers:
             cfg.events["push"] = EventTermCfg(func=PushKick, mode="step", params={
                 "tiers": tiers, "asset_cfg": SceneEntityCfg("robot"), "start_steps": push_start_steps(opt),
-                "grace_s": opt.push_fall_grace if opt.push_fall_grace > 0 else 2.0})
+                "grace_s": opt.push_fall_grace if opt.push_fall_grace > 0 else 2.0, "min_cmd": opt.push_min_cmd})
         elif opt.push_mps > 0:
             p = opt.push_mps
             cfg.events["push"] = EventTermCfg(func=envs_mdp.push_by_setting_velocity, mode="interval",
@@ -1172,7 +1350,7 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions 
         "ang_vel_xy": RewardTermCfg(func=ang_vel_xy_l2, weight=-0.10),
         "torques": RewardTermCfg(func=mdp.torques_l2, weight=-1.0e-4),
         "joint_acc": RewardTermCfg(func=joint_acc_l2, weight=-1.0e-7),
-        "action_rate": RewardTermCfg(func=envs_mdp.action_rate_l2, weight=-0.02),
+        "action_rate": RewardTermCfg(func=envs_mdp.action_rate_l2, weight=opt.action_rate),
         "stance_slip": RewardTermCfg(func=stance_foot_slip_l2, weight=-2.0, params={"threshold": 1.0}),
     }
     if opt.alive:
@@ -1203,6 +1381,11 @@ def make_walker_env_cfg(opt: WalkerOptions | None = None, sprint: SprintOptions 
     if opt.abduction:
         r["abduction"] = RewardTermCfg(func=abduction_deviation_l2, weight=opt.abduction)
     r["stand_still"] = RewardTermCfg(func=stand_still_l2, weight=-1.0, params={})
+    if opt.xtrack_weight:
+        r["cross_track"] = RewardTermCfg(func=cross_track, weight=opt.xtrack_weight, params={"std": opt.xtrack_std})
+    if opt.drift_weight:
+        r["side_drift"] = RewardTermCfg(func=SideDrift, weight=opt.drift_weight,
+                                        params={"tau": opt.drift_tau, "std": opt.drift_std})
     if opt.yaw_hold_weight:
         r["yaw_hold"] = RewardTermCfg(func=yaw_hold, weight=opt.yaw_hold_weight, params={"std": opt.yaw_hold_std})
     if opt.spin_progress_weight:

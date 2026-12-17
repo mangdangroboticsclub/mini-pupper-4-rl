@@ -202,7 +202,7 @@ def test_the_final_checkpoints_export_to_the_shipped_policies(tmp_path, name, ro
 def test_the_sku1_configs_hold_the_options_their_recipes_build(tmp_path, name):
     """The SKU1 policy's config.json options are what its recipe's command line builds, from the recipe's parent."""
     pytest.importorskip("mjlab")
-    from dataclasses import asdict, is_dataclass
+    from dataclasses import asdict, fields, is_dataclass
     rel = f"mp4_rl/skills/{name}/recipes/sku1/finetune.sh"
     rc, _, err = recipe(tmp_path, rel, OUT=str(tmp_path / "out"), ANCHOR="x/anchor")
     assert rc == 0, err
@@ -219,7 +219,10 @@ def test_the_sku1_configs_hold_the_options_their_recipes_build(tmp_path, name):
     assert paths.sha256(REPO / a.resume) == SHA[name, {"walker": "sku2/walker/model_10793.pt",
                                                        "getup": "sku2/getup_start/model_6544.pt"}[name]]
     built = json.loads(json.dumps({k: asdict(v) if is_dataclass(v) else v for k, v in o.__dict__.items()}))
-    assert built == json.loads((policy_dir(name, "sku1") / "config.json").read_text())["task"]["options"]
+    stored = json.loads((policy_dir(name, "sku1") / "config.json").read_text())["task"]["options"]
+    defaults = {f.name: f.default for f in fields(type(o))}
+    later = [k for k in built if k not in stored and built[k] == defaults.get(k)]     # options added since, unused
+    assert {k: v for k, v in built.items() if k not in later} == stored
     assert (a.seed, a.iters) == ({"walker": 210, "getup": 71}[name], 1000)
 
 

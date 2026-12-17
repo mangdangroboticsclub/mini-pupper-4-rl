@@ -1,0 +1,464 @@
+{
+ "task": {
+  "options": {
+   "num_envs": 2048,
+   "noise_start": {
+    "ang_vel": 0.02,
+    "gravity": 0.01,
+    "pos": 0.002,
+    "vel": 0.05
+   },
+   "noise_end": {
+    "ang_vel": [
+     0.02,
+     0.02,
+     0.191237
+    ],
+    "gravity": [
+     0.177033,
+     0.254203,
+     0.291005
+    ],
+    "pos": [
+     0.005555,
+     0.011213,
+     0.002,
+     0.004242,
+     0.012273,
+     0.002,
+     0.002,
+     0.005928,
+     0.002,
+     0.004398,
+     0.002687,
+     0.002
+    ],
+    "vel": [
+     0.411952,
+     0.096427,
+     0.05,
+     0.389065,
+     0.110445,
+     0.05882,
+     0.129428,
+     0.142161,
+     0.05,
+     0.476616,
+     0.125211,
+     0.057773
+    ]
+   },
+   "noise_ramp": true,
+   "noisy": true,
+   "randomise": true,
+   "chain_ms": [
+    8.0,
+    55.0
+   ],
+   "action_scale": [
+    0.25,
+    1.3,
+    1.0,
+    0.25,
+    1.3,
+    1.0,
+    0.25,
+    1.0,
+    1.0,
+    0.25,
+    1.0,
+    1.0
+   ],
+   "episode_s": 20.0,
+   "visuals": false,
+   "actuator": "md300",
+   "supply_v_range": [
+    10.5,
+    12.6
+   ],
+   "supply_drop_ohm_range": null,
+   "r_scale_range": [
+    0.95,
+    1.15
+   ],
+   "terrain": "flat",
+   "rows": 10,
+   "families": null,
+   "difficulty_max": 1.0,
+   "relief_pitch": null,
+   "tile": 30.0,
+   "terrain_seed": 0,
+   "max_init_level": 9,
+   "band_deg": [
+    20.0,
+    76.0,
+    60.0,
+    20.0,
+    76.0,
+    60.0,
+    20.0,
+    60.0,
+    60.0,
+    20.0,
+    60.0,
+    60.0
+   ],
+   "history": 10,
+   "masses_json": "sku1_masses_413g.json",
+   "self_collision": true,
+   "friction_range": [
+    0.3,
+    2.0
+   ],
+   "foot_solref": [
+    0.01,
+    1.0
+   ],
+   "fixed_command": null,
+   "level": null,
+   "stair_layout": null,
+   "stair_width": null,
+   "stair_landing": null,
+   "tilt_limit": 1.0,
+   "limits": true,
+   "widen_limits_deg": null,
+   "stand_offset_abd_deg": 0.0,
+   "legs": "sku_2",
+   "foot": "sphere",
+   "foot_radius_m": 0.0055,
+   "robot": "sku1",
+   "com_height_mm": [
+    61.0,
+    70.0
+   ],
+   "leg_leg_contacts": true,
+   "display_collision": false,
+   "narrow_risers": null,
+   "boxes_share": null,
+   "vx_max": 0.6,
+   "vx_min": 0.35,
+   "action_rate": -0.02,
+   "filter_alpha": 0.5,
+   "wz_max": 0.6,
+   "rel_standing": 0.1,
+   "resample_s": [
+    2.0,
+    5.0
+   ],
+   "push_mps": 0.05,
+   "push_range": [
+    0.1,
+    0.25
+   ],
+   "push_interval": [
+    2.0,
+    5.0
+   ],
+   "push_min_cmd": 0.1,
+   "topple_range": null,
+   "topple_interval": null,
+   "topple_start_step": 67200,
+   "push_fall_grace": 2.0,
+   "push_obs": false,
+   "heading": "loop",
+   "heading_kp": 2.0,
+   "heading_turn": 1.0,
+   "rel_heading": 0.75,
+   "heading_law": "pi",
+   "heading_wz": 0.4,
+   "alive": 0.0,
+   "terminated": 0.0,
+   "progress": 4.0,
+   "overspeed": -2.0,
+   "omni_promote_rel": 0.8,
+   "stumble": -0.5,
+   "clearance": "apex",
+   "clearance_weight": -2.0,
+   "clearance_target": 0.03,
+   "foot_softness": [
+    0.005,
+    0.02
+   ],
+   "friction_redraw": [
+    0.5,
+    2.0
+   ],
+   "abduction": -15.0,
+   "cal_random": 5.0,
+   "board_heading": false,
+   "leg_contact": -4.0,
+   "stair_exit": false,
+   "omni_mix": "default",
+   "omni_shares": [
+    0.6,
+    0.0,
+    0.0,
+    0.4,
+    0.0
+   ],
+   "fwd_vx_range": [
+    0.6,
+    0.6
+   ],
+   "omni_speed_max": [
+    0.12,
+    0.12
+   ],
+   "omni_wz": [
+    0.6,
+    0.6
+   ],
+   "spin_wz_max": [
+    1.0,
+    1.0
+   ],
+   "turn_wz_max": [
+    0.6,
+    0.6
+   ],
+   "cmd_ramp_iters": 0,
+   "cmd_ramp_start_step": 67200,
+   "cmd_fast_share": 0.0,
+   "fast_speed": [
+    0.15,
+    0.2
+   ],
+   "fast_wz": [
+    1.5,
+    2.0
+   ],
+   "yaw_zero_share": 0.0,
+   "cmd_accel": 1.0,
+   "cmd_accel_share": 0.5,
+   "yaw_hold_weight": 2.0,
+   "drift_weight": -3.0,
+   "drift_tau": 1.0,
+   "drift_std": 0.05,
+   "xtrack_weight": -4.0,
+   "xtrack_std": 0.15,
+   "yaw_hold_std": 0.1,
+   "spin_progress_weight": 0.0,
+   "yaw_sign_stats": true,
+   "attachment": null
+  },
+  "servo_model": "md300",
+  "servo_params": {
+   "roles": {
+    "abd": {
+     "params": "mp4_sim:actuators/params/md300/md300_id_1_m6.json",
+     "sha256": "167db136411b2cd90f19967249394fbd72c9cb06650868b01f72f273730f0f27",
+     "command_delay_steps": 5
+    },
+    "hip": {
+     "params": "mp4_sim:actuators/params/md300/md300_id_2_m6.json",
+     "sha256": "304edbc8551c682a5e398328be814f76e631506264c2d9bc9edf464810960037",
+     "command_delay_steps": 4
+    },
+    "knee": {
+     "params": "mp4_sim:actuators/params/md300/md300_id_3_m6.json",
+     "sha256": "330cc38b64416421130ec73470aa055b87a2d4e9c66251e002f936b8f7498336",
+     "command_delay_steps": 3
+    }
+   },
+   "firmware": {
+    "kp": 80.0,
+    "kd": 400.0,
+    "pwm_scale": 0.001,
+    "max_pwm": 0.99,
+    "cur_cap_ma": 2000,
+    "vin": 12.0
+   },
+   "randomise": {
+    "supply_v_range": [
+     10.5,
+     12.6
+    ],
+    "supply_drop_ohm_range": null,
+    "r_scale_range": [
+     0.95,
+     1.15
+    ]
+   }
+  },
+  "latency_steps": [
+   5,
+   4,
+   3
+  ],
+  "decimation": 20,
+  "physics_dt": 0.001,
+  "sources": {
+   "mp4_sim:robot/assets/sku_1/pupper.xml": "5ce84acc8ce53d1597d2f5df8c8ffc1ba3b56055e3f489c395cfc9211d2c2217",
+   "mp4_sim:robot/assets/sku_1/measured/sku1_masses_413g.json": "7c0a6fce4c23401ef5028a2d98678a07559cc6e55374d3b2f57ac27e2420e5d4",
+   "mp4_sim:robot/assets/sku_1/measured/sku1_joint_limits.json": "8b1274d545b5cb9f3e2222e2f2b2295961c877ea4400fdbb658a8550ba228dfc"
+  },
+  "legs": {
+   "legs": "sku_2",
+   "foot": "sphere",
+   "foot_radius_m": 0.0055,
+   "robot": "sku1",
+   "robot_provisional": [
+    "IMU mount and noise profile: SKU2's"
+   ],
+   "model": "robot/assets/sku_1/pupper.xml",
+   "model_sha256": "5ce84acc8ce53d1597d2f5df8c8ffc1ba3b56055e3f489c395cfc9211d2c2217",
+   "stand_base_z_m": 0.072847,
+   "init_base_z_m": 0.072391,
+   "foot_site_clearance_m": 0.00411,
+   "hip_axis_height_m": 0.072206
+  },
+  "com_height": {
+   "com_height_mm": [
+    61.0,
+    70.0
+   ],
+   "bodies": [
+    "base",
+    "FR_hip",
+    "FL_hip",
+    "RR_hip",
+    "RL_hip"
+   ],
+   "body_dz_range_m": [
+    -0.0052585633969221895,
+    0.004345463448715403
+   ],
+   "local_axes": [
+    2,
+    1,
+    1,
+    1,
+    1
+   ],
+   "signs": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "nominal_height_mm": 65.928,
+   "total_kg": 0.41339999999999993,
+   "moved_kg": 0.3873999999999999,
+   "frame": "whole robot, mm above the floor at the contract's stand"
+  },
+  "limits": {
+   "limits": true,
+   "mode": "walk",
+   "stand_offset_abd_deg": 0.0,
+   "limits_json": "mp4_sim:robot/assets/sku_1/measured/sku1_joint_limits.json",
+   "limits_sha256": "8b1274d545b5cb9f3e2222e2f2b2295961c877ea4400fdbb658a8550ba228dfc",
+   "joint_ranges": {
+    "FR_hip": [
+     -0.39793506945470714,
+     0.4380776422505767
+    ],
+    "FR_calf": [
+     -1.440519715438284,
+     1.0954436877094769
+    ],
+    "FL_hip": [
+     -0.4677482395344803,
+     0.3141592653589793
+    ],
+    "FL_calf": [
+     -1.0954436877094769,
+     1.440519715438284
+    ],
+    "RR_hip": [
+     -0.5288347633542818,
+     0.3944444109507185
+    ],
+    "RR_calf": [
+     -1.5696740800858644,
+     1.0954436877094769
+    ],
+    "RL_hip": [
+     -0.38571776469074687,
+     0.4869468613064179
+    ],
+    "RL_calf": [
+     -1.0954436877094769,
+     1.5696740800858644
+    ]
+   }
+  }
+ },
+ "noise": "measured",
+ "gait_schedule": {
+  "gait": "gallop",
+  "clock_hz": 3.5,
+  "duty": 0.3,
+  "duty_rear": null,
+  "sigma": 0.04,
+  "weight": 3.0,
+  "force_std": 0.25,
+  "vel_std": 0.1,
+  "reference": "D2.npz",
+  "reference_weight": 8.0,
+  "ref_std": 0.15,
+  "pitch_std": 0.15,
+  "height_std": 0.01,
+  "long_air_weight": -4.0,
+  "long_air_s": 0.25,
+  "stance_share_weight": 0.0,
+  "stance_share_rear": 0.32,
+  "stance_share_tau": 0.3,
+  "balance_weight": -2.0,
+  "balance_tau": 1.0,
+  "heading_weight": 4.0,
+  "heading_std": 0.3,
+  "touchdowns": [
+   0.15,
+   0.0,
+   0.6,
+   0.7
+  ],
+  "rise_weight": 0.0,
+  "rise_cap": 0.03,
+  "reach_weight": 0.0,
+  "reach_target": 0.03,
+  "push_weight": 0.0,
+  "push_floor": 0.01,
+  "push_graded": 0.0,
+  "power_weight": 0.0,
+  "sweep_balance_weight": -2.0,
+  "reference_decay_iters": 0,
+  "reference_floor": 0.25,
+  "style": [],
+  "style_weight": 0.0,
+  "style_lr": 0.0001,
+  "style_gp": 5.0,
+  "footfall_balanced": true,
+  "residual_stride": null,
+  "start_on_stride": 0.6,
+  "ref_lag": 0.19,
+  "touchdown_weight": 0.0,
+  "touchdown_std": 0.06,
+  "touchdown_lag": 0.22,
+  "touchdown_min_air": 0.1,
+  "tap_weight": -0.3,
+  "tap_max_air": 0.4,
+  "tap_min_air": 0.02,
+  "schedule_lag": 0.0,
+  "residual_scale": 0.35,
+  "residual_scale_abd": 0.35,
+  "residual_scale_knee_rear": 0.12,
+  "stand_fade": [
+   0.1,
+   0.25
+  ],
+  "stand_weight": 8.0,
+  "stand_still_weight": 0.0,
+  "stand_vel_std": 3.0,
+  "stand_graded": true,
+  "roll_weight": 4.0,
+  "roll_std": 0.05,
+  "offsets": [
+   0.15,
+   0.0,
+   0.6,
+   0.7
+  ]
+ }
+}

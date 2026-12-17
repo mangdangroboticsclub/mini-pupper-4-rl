@@ -8,6 +8,7 @@ import numpy as np
 from fake_esp32 import fall_and_rise, roll
 from robot_helpers import RAMP_TICKS, ROBOT_META, C, go
 
+from mp4_rl.common import policy as pc
 from mp4_rl.deploy.runner import runner as rn
 
 POLICY_START = RAMP_TICKS + 4
@@ -371,12 +372,12 @@ def test_no_heading_loop(robot, tmp_path):
 
 def test_history_policy_clears_its_history_at_a_hand_back(robot, tmp_path, monkeypatch):
     seen = []
-    orig = rn.HistoryStacker.reset
+    orig = pc.HistoryStacker.reset
 
     def reset(self):
         seen.append(1)
         orig(self)
-    monkeypatch.setattr(rn.HistoryStacker, "reset", reset)
+    monkeypatch.setattr(pc.HistoryStacker, "reset", reset)
     walker = tmp_path / "w"
     d = walker
     d.mkdir()

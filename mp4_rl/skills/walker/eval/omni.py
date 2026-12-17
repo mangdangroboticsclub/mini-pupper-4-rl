@@ -118,6 +118,11 @@ def pin_commands(env, C):
     def rs(env_ids):
         orig(env_ids)
         cmd.vel_command_b[env_ids] = C[env_ids]
+        # a resample may have drawn "standing", which zeroes the command at every update until the next one
+        cmd.is_standing_env[env_ids] = (C[env_ids] == 0).all(-1)
+        if hasattr(cmd, "vx_target"):          # a command ramp (``cmd_accel``) must not move a pinned command
+            cmd.vx_target[env_ids] = C[env_ids, 0]
+            cmd._ramping[env_ids] = False
     cmd._resample_command = rs
     return cmd
 

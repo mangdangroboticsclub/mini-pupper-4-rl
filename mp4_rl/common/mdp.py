@@ -183,6 +183,8 @@ class ServoAction(ActionTerm):
         self.set_filter_alpha(cfg.filter_alpha)
         n = self.num_envs
         self._raw = torch.zeros(n, 12, device=dev)
+        self.feedforward = None     # a callable -> (n, 12) action units added to the policy's before the clamp
+        self.substep_hooks = []     # callables run every physics step (before the step), e.g. the board's estimators
         self.prev_rel = torch.zeros(n, 12, device=dev)
         self.applied_action = torch.zeros(n, 12, device=dev)
         self.target_model = self.tc.stand.expand(n, 12).clone()
@@ -247,6 +249,9 @@ class ServoAction(ActionTerm):
 
     def process_actions(self, actions: torch.Tensor) -> None:
         self._raw[:] = actions
+        if self.feedforward is not None:
+            k = getattr(self, "residual_scale", None)
+            actions = (actions if k is None else actions * k) + self.feedforward()
         a = actions.clamp(-1.0, 1.0)
         rel = self.scale * a
         if isinstance(self.alpha, torch.Tensor) or self.alpha:
@@ -268,6 +273,8 @@ class ServoAction(ActionTerm):
         # Within a policy step, apply_actions sees the state at 0, 1, ..., decimation-1 ms. The 200 Hz samples are the
         # states at 5, 10 and 15 ms here, and at the observation's own instant (20 ms) in ``sync``, so the newest
         # position is as fresh as the IMU (the command delay carries the robot's sensing age).
+        for hook in self.substep_hooks:
+            hook()
         i = self._substep % self._decimation
         if i and i % SAMPLE_EVERY == 0:
             self._push(self.measured_rel())

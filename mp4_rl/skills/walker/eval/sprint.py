@@ -91,9 +91,10 @@ def table(res: dict) -> str:
     return "\n".join(out)
 
 
-def make_env(args, n: int, episode_s: float, reach: float, camera: tuple | None = None):
+def make_env(args, n: int, episode_s: float, reach: float, camera: tuple | None = None, body_load: bool = False):
     """The policy and its plant on one flat tile with ``n`` robots; ``camera`` (distance, elevation, azimuth): with
-    the robot's meshes and a renderer, the camera following the base."""
+    the robot's meshes and a renderer, the camera following the base; ``body_load``: a contact sensor on every body
+    (``run_metrics.add_body_load_sensor``)."""
     from mjlab.envs import ManagerBasedRlEnv
 
     from mp4_rl.common.env import TerrainOptions, make_terrain_env_cfg
@@ -108,6 +109,9 @@ def make_env(args, n: int, episode_s: float, reach: float, camera: tuple | None 
         raise SystemExit(f"--tile {args.tile}: the fastest robot would leave it ({reach:.1f} m from the centre)")
     cfg = make_terrain_env_cfg(TerrainOptions(**kw))
     cfg.seed = args.seed
+    if body_load:
+        from mp4_rl.skills.walker.eval.run_metrics import add_body_load_sensor
+        add_body_load_sensor(cfg)
     if camera is not None:
         cfg.viewer.width, cfg.viewer.height = 960, 540
         cfg.viewer.distance, cfg.viewer.elevation, cfg.viewer.azimuth = camera

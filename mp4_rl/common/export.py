@@ -19,6 +19,10 @@ The target filter's alpha (meta ``action_filter_alpha``) is the run's option ``f
 run's option ``actuator`` (the source's meta with ``--from-policy``; md300 when absent) unless ``--actuator`` says otherwise.
 The run's legs and feet (options ``legs``, ``foot``, ``foot_radius_m``) and their geometry go into meta ``legs``
 (``mp4_sim.robot.model.legs_meta``; with ``--from-policy`` the source's legs, rewritten for the installed model).
+A run with a gait schedule (config ``gait_schedule``) observes a clock: its frequency goes into the meta
+(``obs_terms_extra``: ``clock:<Hz>``) and the schedule into the folder's ``config.json``. A stride fed forward under
+the policy (``residual_stride``) is merged into the network (``policy_file.merge_stride``; meta ``stride``), and the
+folder's schedule no longer names it.
 ``--contract FILE``: another calibration (a robot calibrated anew, ``tools/make_contract.py``) for the bounds, the meta's
 ``contract_sha256`` and the folder's copy; default the robot's file in ``mp4_sim``.
 
@@ -126,14 +130,28 @@ def main():
                             robot=robot).to_meta() if lim else None
     from mp4_sim.robot.model import legs_meta, legs_of
     legs = legs_meta(legs_of({**opts, "robot": robot}))
+    schedule = cfg.get("gait_schedule")
+    stride = (schedule or {}).get("residual_stride")
+    if stride:
+        from mp4_rl.skills.walker.schedule import residual_k
+        knee_rear = schedule.get("residual_scale_knee_rear")
+        k = residual_k(float(schedule.get("residual_scale", 1.0)), float(schedule.get("residual_scale_abd", 1.0)),
+                       residual_scale_knee_rear=None if knee_rear is None else float(knee_rear))
+        print(f"MERGING the stride fed forward ({stride}) with the policy's output scaled by {k.tolist()}", flush=True)
     path = export(ck, out, opts["action_scale"], history=int(opts.get("history", 0) or 0), band_deg=a.band_deg if a.band_deg is not None else opts.get("band_deg"),
                   kind=kind, getup_phase_s=float(opts.get("phase_s", 0.0) or 0.0),
                   bounds=bounds, stand_offset_abd_deg=off, action_filter_alpha=alpha,
                   actuator=check_name(a.actuator or opts.get("actuator") or "md300"), legs=legs,
                   contract_json=cpath, leg_leg_contacts=bool(opts.get("leg_leg_contacts", False)),
-                  display_collision=bool(opts.get("display_collision", False)))
+                  display_collision=bool(opts.get("display_collision", False)),
+                  clock_hz=float(schedule["clock_hz"]) if schedule else None,
+                  stride=stride or None, residual_k=k.numpy() if stride else None)
     # only what evaluation needs: a run's config also names local paths
-    (out / "config.json").write_text(json.dumps({"task": cfg["task"], "noise": cfg.get("noise", "measured")}, indent=1))
+    keep = {"task": cfg["task"], "noise": cfg.get("noise", "measured")}
+    if schedule:
+        # a merged stride is in the network: the evaluators must not feed it forward again
+        keep["gait_schedule"] = {**schedule, "residual_stride": None} if stride else schedule
+    (out / "config.json").write_text(json.dumps(keep, indent=1))
     copy_robot_files(out, a.contract, robot)
     print("EXPORTED", path)
 

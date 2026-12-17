@@ -16,6 +16,12 @@ A policy exported with ``heading_error`` in its meta's ``obs_terms_extra`` (``ha
 45, then the heading loop's error (``heading_obs``: wrap(target - heading), clipped to +-HEADING_CLIP rad, over
 HEADING_CLIP: [-1, 1], + = turn left to correct; 0 without the loop). Every other policy's layout is unchanged.
 
+A policy exported with a clock (meta ``obs_terms_extra`` entry ``clock:<Hz>``, ``policy_clock_hz``; a gait schedule's
+``walker.schedule.obs_clock``) observes two floats more, last (after the heading error, when both): sin and cos of
+2 pi phi, phi = (phase0 + f t) mod 1, t the time since the policy began driving (``clock_obs``). The robot's clock has
+no phase offset (phase0 0): the firmware's ``clock`` input, sin and cos of 2 pi f t. ``PolicyInput`` builds the
+network's input (the clock appended, the history stacked) from the observation and the step count.
+
 Action (12): ``a`` -> clip to [-1, 1] -> ``scale * a`` (rel, rad) -> the band about the stand -> at most
 ``STEP_LIMIT_DEG`` from the previous applied target -> firmware ticks -> the dd sent. The previous action observed is
 the applied target in action units. The band is ``BAND_DEG`` (the walking band) unless the policy's meta names its own
@@ -338,17 +344,55 @@ HEADING_TERM = "heading_error"          # the optional 46th float, appended last
 HEADING_CLIP = 0.8                      # rad: the observed error saturates here (the loop's wz from 0.2: kp 2, 0.4)
 
 
+CLOCK_TERM = "clock"                    # the optional sin, cos pair, appended last (its own block in a history)
+CLOCK_SIZE = 2
+CLOCK_HZ_MAX = 10.0                     # the firmware's clock input takes (0, 10] Hz
+
+
 def has_heading_obs(meta: dict) -> bool:
     """Does an exported policy observe the heading error (its meta's ``obs_terms_extra``)?"""
     return HEADING_TERM in (meta.get("obs_terms_extra") or ())
 
 
-def obs_terms(heading: bool = False) -> tuple:
-    return OBS_TERMS + ((HEADING_TERM, slice(OBS_SIZE, OBS_SIZE + 1)),) if heading else OBS_TERMS
+def clock_term(hz: float) -> str:
+    """The meta's name of a clock at ``hz`` (``obs_terms_extra``): ``clock:<Hz>``, as the firmware exporter reads it."""
+    hz = float(hz)
+    if not 0.0 < hz <= CLOCK_HZ_MAX:
+        raise ValueError(f"clock {hz!r} Hz: in (0, {CLOCK_HZ_MAX:g}]")
+    return f"{CLOCK_TERM}:{hz!r}"
 
 
-def obs_size(heading: bool = False) -> int:
-    return OBS_SIZE + 1 if heading else OBS_SIZE
+def policy_clock_hz(meta: dict) -> float | None:
+    """An exported policy's clock frequency (Hz; its meta's ``obs_terms_extra`` entry ``clock:<Hz>``), or None."""
+    extra = list(meta.get("obs_terms_extra") or ())
+    clocks = [t for t in extra if str(t).partition(":")[0] == CLOCK_TERM]
+    if not clocks:
+        return None
+    if len(clocks) > 1 or extra[-1] != clocks[0]:
+        raise ValueError(f"obs_terms_extra {extra}: one clock, last")
+    hz = float(str(clocks[0]).partition(":")[2] or "nan")
+    clock_term(hz)                                          # validated
+    return hz
+
+
+def obs_terms(heading: bool = False, clock: bool = False) -> tuple:
+    terms, n = OBS_TERMS, OBS_SIZE
+    if heading:
+        terms, n = terms + ((HEADING_TERM, slice(n, n + 1)),), n + 1
+    if clock:
+        terms, n = terms + ((CLOCK_TERM, slice(n, n + CLOCK_SIZE)),), n + CLOCK_SIZE
+    return terms
+
+
+def obs_size(heading: bool = False, clock: bool = False) -> int:
+    return OBS_SIZE + (1 if heading else 0) + (CLOCK_SIZE if clock else 0)
+
+
+def clock_obs(t: float, hz: float, phase0: float = 0.0) -> np.ndarray:
+    """The clock's two floats at time ``t`` (s since the policy began driving): sin and cos of 2 pi phi, phi = (phase0
+    + hz t) mod 1. The robot's clock has phase0 0; training draws phase0 at each reset (``walker.schedule``)."""
+    a = 2.0 * np.pi * ((float(phase0) + float(hz) * float(t)) % 1.0)
+    return np.array([np.sin(a), np.cos(a)], dtype=F32)
 
 
 def heading_obs(err) -> float:
@@ -359,11 +403,12 @@ def heading_obs(err) -> float:
 class HistoryStacker:
     """The actor's observation with a history of ``length`` steps, as mjlab builds it: each term's frames oldest to
     newest, the terms concatenated in order; the first observation after a reset fills every slot. ``heading``: the
-    observation has the heading error (46 floats), its frames the last block."""
+    observation has the heading error (46 floats), its frames the last block. ``clock``: the observation ends with the
+    clock's two floats, its frames the last block."""
 
-    def __init__(self, length: int, heading: bool = False):
+    def __init__(self, length: int, heading: bool = False, clock: bool = False):
         self.length = int(length)
-        self.terms = obs_terms(heading)
+        self.terms = obs_terms(heading, clock)
         self.frames: list | None = None
 
     def reset(self) -> None:
@@ -380,10 +425,12 @@ class HistoryStacker:
         return np.concatenate([h[:, sl].reshape(-1) for _, sl in self.terms]).astype(F32)
 
 
-def assemble_observation(ang_vel, gravity, command, pos_rel, vel, prev_action, heading_error=None) -> np.ndarray:
+def assemble_observation(ang_vel, gravity, command, pos_rel, vel, prev_action, heading_error=None,
+                         clock=None) -> np.ndarray:
     """``command``: vx (a forward policy) or (vx, vy, wz) (an omni policy). ``heading_error``: the observed heading
-    term (``heading_obs``) of a policy that has it, appended as the 46th float; None: the 45."""
-    obs = np.empty(obs_size(heading_error is not None), dtype=F32)
+    term (``heading_obs``) of a policy that has it, appended as the 46th float; None: the 45. ``clock``: the clock's two
+    floats (``clock_obs``) of a policy that has one, appended last."""
+    obs = np.empty(obs_size(heading_error is not None, clock is not None), dtype=F32)
     obs[0:3] = ang_vel
     obs[3:6] = gravity
     obs[6:9] = (command, 0.0, 0.0) if np.ndim(command) == 0 else command
@@ -392,4 +439,37 @@ def assemble_observation(ang_vel, gravity, command, pos_rel, vel, prev_action, h
     obs[33:45] = prev_action
     if heading_error is not None:
         obs[45] = heading_error
+    if clock is not None:
+        obs[-CLOCK_SIZE:] = clock
     return obs
+
+
+class PolicyInput:
+    """The network's input from each step's observation, as the robot builds it, for a policy's meta: the clock appended
+    (``policy_clock_hz``; t = k ``CONTROL_DT``, k the steps since the policy began driving, from ``phase0``: 0 on the
+    robot), then the history stacked (meta ``history``). ``__call__(obs, k)``: ``obs`` the 45 floats (46 with the
+    heading error, ``has_heading_obs``); k 0 starts the run anew (the history refilled, the clock at ``phase0``)."""
+
+    def __init__(self, meta: dict, phase0: float = 0.0):
+        self.heading = has_heading_obs(meta)
+        self.clock_hz = policy_clock_hz(meta)
+        self.phase0 = float(phase0)
+        self.history = int(meta.get("history", 0) or 0)
+        self.stack = HistoryStacker(self.history, self.heading, self.clock_hz is not None) if self.history else None
+
+    @property
+    def size(self) -> int:
+        """The network's input size this layout gives."""
+        return obs_size(self.heading, self.clock_hz is not None) * max(self.history, 1)
+
+    def __call__(self, obs, k: int) -> np.ndarray:
+        obs = np.asarray(obs, dtype=F32)
+        if obs.shape != (obs_size(self.heading),):
+            raise ValueError(f"observation of {obs.shape}: {obs_size(self.heading)} floats expected")
+        if self.clock_hz is not None:
+            obs = np.concatenate([obs, clock_obs(k * CONTROL_DT, self.clock_hz, self.phase0)])
+        if self.stack is None:
+            return obs
+        if k == 0:
+            self.stack.reset()
+        return self.stack(obs)
