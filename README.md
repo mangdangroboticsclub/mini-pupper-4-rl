@@ -12,6 +12,8 @@ lives in one common package.
 | <img src="mp4_rl/skills/walker/media/sku2_walk.gif" width="200" alt="The walker"> | [Walker](mp4_rl/skills/walker/) | Walks in every direction, turns in place and rides out shoves; climbs the printed stairs and walks on rough ground in simulation | SKU2, SKU1, 4Q |
 | <img src="mp4_rl/skills/getup/media/sku2_getup.gif" width="200" alt="The get-up"> | [Get-up](mp4_rl/skills/getup/) | Gets the robot back on its feet from any fall pose, with or without the lidar, and hands back to the walker | SKU2, SKU1, 4Q |
 
+**In progress (SKU1, experimental):** a sprint and a gallop, faster than the walker but not yet finished; their status and open problems: [mp4_rl/skills/walker/SKU1_FAST_GAITS.md](mp4_rl/skills/walker/SKU1_FAST_GAITS.md).
+
 Each policy's page gives what it is, how it was trained, its results on the robots, how to evaluate it and how to run it
 on the robot. Adding a policy: [docs/ADDING_A_POLICY.md](docs/ADDING_A_POLICY.md).
 

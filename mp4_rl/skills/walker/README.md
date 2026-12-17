@@ -294,6 +294,12 @@ under the robot's heading loop. In simulation, with the heading loop (8 robots p
 The shipped SKU1 walker reaches 0.29 m/s at a 0.50 m/s command with the same action scale. `sprint_sku1.mpxp` in the
 policy's folder is the same network packed for the Mini Pupper v4 firmware (SPRINT.md, "The shipped SKU1 sprint").
 
+## The gallop (experimental)
+
+Five SKU1 gallop policies on a stride clock (`schedule.py`): a reference stride fed forward under the policy's
+corrections, merged into one network for export, run on the robot at 0.4-0.5 m/s: [GALLOP.md](GALLOP.md). The SKU1's
+fast gaits and their open problems: [SKU1_FAST_GAITS.md](SKU1_FAST_GAITS.md).
+
 ## Evaluation
 
 ```sh
@@ -376,10 +382,12 @@ recipes/sku1/      finetune.sh; sprint.sh (experimental)
 recipes/sku4q/     start_flat.sh, start_rough.sh, step1.sh to step5.sh (from scratch)
 policies/sku2/, policies/sku1/, policies/sku4q/        the exported policies
 policies/sku1_sprint/                 the SKU1 sprint policy and its firmware file (experimental)
+policies/sku1_gallop/                 five gallop policies, their firmware files and robot_run.py (experimental, GALLOP.md)
 checkpoints/sku2/  walker_start/ (where the recipe starts) and walker/ (its last checkpoint)
 checkpoints/sku1/  walker/ (the SKU1 recipe's last checkpoint); sprint/ (the sprint's, with its command grid)
 checkpoints/sku4q/ the 4Q's, once trained (README.md)
 recipes/sprint.py  the sprint's recipe without a shell
+schedule.py, style.py  the gait schedule and the style reward (the gallop's, GALLOP.md)
 ```
 
 The shared code it uses is in `mp4_rl/common/` (the policy interface, export, PPO with the anchor, the simulation
